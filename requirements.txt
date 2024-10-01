@@ -1,0 +1,67 @@
+#pip install -r requirements.txt
+rdflib==7.0.0
+fastapi>=0.95.2,<1.0.0
+uvicorn[standard]>=0.15.0,<1.0.0
+pydantic>=1.8.2,<2.0.0
+aio-pika==6.8.0
+PyJWT>=2.3.0,<3.0.0
+pytz>=2021.3
+python-dotenv==1.0.1
+# ansio==0.0.1
+langsmith>=0.1.17
+langgraph==0.1.1
+langchain==0.2.15
+langchain-groq==0.1.6
+langchain-huggingface>=0.0.3
+langchain-openai==0.1.15
+langchain-community==0.2.7
+langchain-anthropic==0.1.19
+langchain-chroma==0.1.2
+langchain-google-genai==1.0.7
+langchain-core==0.2.35
+webcolors==24.6.0
+sentence-transformers==3.0.1
+docker==7.1.0
+paramiko==3.4.0
+duckduckgo_search==6.1.12
+inputimeout==1.0.4
+aiobotocore==2.5.0
+opencv-python
+pytesseract==0.3.0
+transformers
+uuid==1.30
+pyautogui
+openai
+dirtyjson
+jsonpickle==3.3.0
+networkx
+matplotlib
+pymongo
+selenium
+playwright==1.42.0
+IPython
+numpy
+scikit-learn
+
+
+
+
+# Additional packages to resolve conflicts
+blosc2~=2.0.0
+cython>=0.29.21
+black>=22.3.0
+fsspec>=2023.4.0
+requests>=2.29.0
+nbformat>=5.7.0
+clyent>=1.2.1
+requests_mock
+
+# New dependencies for chat API and FastAPI development
+python-multipart>=0.0.5
+httpx>=0.23.0
+passlib>=1.7.4
+
+
+# install playwright
+# pip install playwright
+# playwright install

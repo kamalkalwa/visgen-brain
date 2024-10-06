@@ -11,6 +11,7 @@ from .data_models import ModuleMessageType, MessageType
 import openai
 import os
 import dotenv
+from utils.gemini import gemini_api_wrapper
 
 dotenv.load_dotenv()
 
@@ -71,13 +72,16 @@ class ReasoningModule:
             # Add your task processing logic here
             # For now, we'll just return a dummy result
 
-            openai.api_key = os.getenv("OPENAI_API_KEY")
-            result = openai.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": f"You are a reasoning module. You are given a task description and you need to process the task. Return the result in a dictionary with the following keys: 'result', 'confidence'. task_description: {task_description} and additional task details: {data}"}]
-            )
-            return result.choices[0].message.content
-
+            # openai.api_key = os.getenv("OPENAI_API_KEY")
+            # result = openai.chat.completions.create(
+            #     model="gpt-4o-mini",
+            #     messages=[{"role": "user", "content": f"You are a reasoning module. You are given a task description and you need to process the task. Return the result in a dictionary with the following keys: 'result', 'confidence'. task_description: {task_description} and additional task details: {data}"}]
+            # )
+            # return result.choices[0].message.content
+            prompt = f"""You are a reasoning module. You are given a task description and you need to process the task. Return the result in a dictionary with the following keys: 'result', 'confidence'. task_description: {task_description} and additional task details: {data}"""
+            result = await gemini_api_wrapper(prompt)
+            logger.info(f"Gemini API response: {result}")
+            return result
             # return {
             # "result": {
             #     "architecture_design": {

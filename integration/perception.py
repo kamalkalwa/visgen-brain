@@ -13,6 +13,7 @@ from transformers import pipeline
 import torch
 from .data_models import ModuleMessageType, MessageType
 import openai
+from utils.gemini import gemini_api_wrapper
 
 load_dotenv()
 # logger = Logger(__name__, env='dev')  # or 'prod' for production
@@ -165,15 +166,21 @@ class PerceptionModule:
             # call openai api here to percieve the text input
             # return the result
 
-            
-            logger.info(f"Calling OpenAI API with text: {text}")
-            openai.api_key = os.getenv("OPENAI_API_KEY")
-            result = openai.chat.completions.create(
-                # api_key=os.getenv("OPENAI_API_KEY"),
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": f"You are a perception module. You are given a text input and you need to perceive the input. Return the result in a dictionary with the following keys: 'text_analysis', 'sentiment_analysis', 'entity_analysis'. text: {text}"}]
-            )
-            return result.choices[0].message.content
+            # call LLM api wrapper here
+            # logger.info(f"Calling OpenAI API with text: {text}")
+            # openai.api_key = os.getenv("OPENAI_API_KEY")
+            # result = openai.chat.completions.create(
+            #     # api_key=os.getenv("OPENAI_API_KEY"),
+            #     model="gpt-4o-mini",
+            #     messages=[{"role": "user", "content": f"You are a perception module. You are given a text input and you need to perceive the input. Return the result in a dictionary with the following keys: 'text_analysis', 'sentiment_analysis', 'entity_analysis'. text: {text}"}]
+            # ) 
+            # return result.choices[0].message.content
+
+            # call gemini api wrapper here
+            prompt = f"You are a perception module. You are given a text input and you need to perceive the input. Return the result in a dictionary with the following keys: 'text_analysis', 'sentiment_analysis', 'entity_analysis'. text: {text}"
+            result = await gemini_api_wrapper(prompt)
+            logger.info(f"Gemini API response: {result}")
+            return result
 
             # #dummy data
             # return {'result': '{\n  "text_analysis": {\n    "length": 43,\n    "word_count": 8,\n    "keywords": ["perception", "layer", "design", "system", "architecture"],\n    "language": "English"\n  },\n  "sentiment_analysis": {\n    "overall_sentiment": "neutral",\n    "emotion": "none",\n    "polarity": 0.0,\n    "subjectivity": 0.0\n  },\n  "entity_analysis": {\n    "entities": [],\n    "topics": ["system architecture", "design"],\n    "absence_of_named_entities": true\n  }\n}', 'interpretation': 'Perceived {\n  "text_analysis": {\n    "length": 43,\n    "word_count": 8,\n    "keywords": ["perception", "layer", "design", "system", "architecture"],\n    "language": "English"\n  },\n  "sentiment_analysis": {\n    "overall_sentiment": "neutral",\n    "emotion": "none",\n    "polarity": 0.0,\n    "subjectivity": 0.0\n  },\n  "entity_analysis": {\n    "entities": [],\n    "topics": ["system architecture", "design"],\n    "absence_of_named_entities": true\n  }\n} in context of {}', 'attention': True}

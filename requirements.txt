@@ -42,6 +42,8 @@ playwright==1.42.0
 IPython
 numpy
 scikit-learn
+google-generativeai
+
 
 
 

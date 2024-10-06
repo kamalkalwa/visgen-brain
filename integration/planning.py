@@ -14,6 +14,7 @@ from work_environment.task import Task
 from python.helpers.dirty_json import DirtyJson
 import json
 import jsonpickle
+from utils.gemini import gemini_api_wrapper, gemini_api_wrapper_json
 dotenv.load_dotenv()
 
 # logger = Logger(__name__, env='dev')
@@ -97,7 +98,7 @@ class PlanningModule:
             logger.error(f"Error deciding on the plan: {str(e)}")
             raise
 
-    def determine_tools(self, plan: str, data: Dict[str, Any]) -> List[str]:
+    async def determine_tools(self, plan: str, data: Dict[str, Any]) -> List[str]:
         """
         Determine the tools needed for the selected plan.
 
@@ -114,12 +115,15 @@ class PlanningModule:
             #     return ['tool_A', 'tool_B', 'tool_C']
             # else:
             #     return ['tool_A']
-            openai.api_key = os.getenv("OPENAI_API_KEY")
-            response = openai.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{"role": "user", "content": f"You are a planning module. You are given a plan and you need to determine the tools needed for the each step in the plan. Return the result in a dictionary with the following keys: 'result', 'confidence'. plan: {plan} and additional plan details: {data}"}]
-            )
-            result = response.choices[0].message.content.strip()
+            # openai.api_key = os.getenv("OPENAI_API_KEY")
+            # response = openai.chat.completions.create(
+            #     model="gpt-4o-mini",
+            #     messages=[{"role": "user", "content": f"You are a planning module. You are given a plan and you need to determine the tools needed for the each step in the plan. Return the result in a dictionary with the following keys: 'result', 'confidence'. plan: {plan} and additional plan details: {data}"}]
+            # )
+            # result = response.choices[0].message.content.strip()
+            prompt = f"You are a planning module. You are given a plan and you need to determine the tools needed for the each step in the plan. Return the result in a dictionary with the following keys: 'result', 'confidence'. plan: {plan} and additional plan details: {data}"
+            result = await gemini_api_wrapper(prompt)
+            logger.info(f"Gemini API response: {result}")
             return result
         except Exception as e:
             logger.error(f"Error determining the tools: {str(e)}")
@@ -131,11 +135,41 @@ class PlanningModule:
             openai.api_key = os.getenv("OPENAI_API_KEY")
             tools_available = [value for key, value in ToolsAvailable.__dict__.items() if not key.startswith('__')]
             modalities_available = [value for key, value in Modality.__dict__.items() if not key.startswith('__')]
-            response = openai.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{
-                    "role": "user", 
-                    "content": f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Create a concise detailed plan for the following task, breaking it down into atomic tasks. Review the result and make sure it is optimised, correct and executable.
+            # response = openai.chat.completions.create(
+            #     model="gpt-4o-mini",
+            #     messages=[{
+            #         "role": "user", 
+            #         "content": f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Create a concise detailed plan for the following task, breaking it down into atomic tasks. Review the result and make sure it is optimised, correct and executable.
+            #         An atomic task is an indivisible unit of work that can be completed using a single tool.
+            #         The task can be done in one action or multiple actions that can be completed using a single tool.
+            #         If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
+            #         If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
+                    
+            #         For each atomic task, provide:
+            #         1. A unique task ID
+            #         2. A concise description
+            #         3. Estimated duration (in minutes)
+            #         4. Micro actions (list of actions that are part of the task)
+            #         5. Any dependencies (list of task IDs that must be completed before this task)
+
+            #         Task description: {data['description']}
+            #         Additional task details: {data}
+
+            #         The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+
+            #         "task_id": "1",
+            #         "description": "Task 1 description",
+            #         "estimated_duration": "10",
+            #         "actions": [],
+            #         "dependencies": [],
+
+            #         return only the plan json object, no additional data is needed, just the plan.
+
+            #         If there are no dependencies, leave that field empty."""
+            #     }]
+            # )
+
+            prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Create a concise detailed plan for the following task, breaking it down into atomic tasks. Review the result and make sure it is optimised, correct and executable.
                     An atomic task is an indivisible unit of work that can be completed using a single tool.
                     The task can be done in one action or multiple actions that can be completed using a single tool.
                     If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
@@ -162,65 +196,105 @@ class PlanningModule:
                     return only the plan json object, no additional data is needed, just the plan.
 
                     If there are no dependencies, leave that field empty."""
-                }]
-            )
-
-            plan_data = response.choices[0].message.content.strip().removeprefix('```json').removesuffix('```')
-
-            logger.debug(f"Plan data: {plan_data}")
-
-            response = openai.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[{
-                    "role": "user", 
-                    "content": f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
-                    An atomic task is an indivisible unit of work that can be completed using a single tool.
-                    The task can be done in one action or multiple actions that can be completed using a single tool.
-                    If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
-                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
-                    
-                    For each atomic task, provide:
-                    1. A unique task ID
-                    2. A concise description
-                    3. Estimated duration (in minutes)
-                    4. Micro actions (list of actions that are part of the task)
-                    5. Any dependencies (list of task IDs that must be completed before this task)
-
-                    Task description: {data['description']}
-                    Additional task details: {data}
-
-                    The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
-
-                    "task_id": "1",
-                    "description": "Task 1 description",
-                    "estimated_duration": "10",
-                    "actions": [],
-                    "dependencies": [],
-
-                    return only the plan json object, no additional data is needed, just the plan.
-
-                    If there are no dependencies, leave that field empty."""
-                }]
-            )
-
-            plan_data = response.choices[0].message.content.strip().removeprefix('```json').removesuffix('```')
-
-            logger.debug(f"Refined plan data: {plan_data}")
-
-            # Check if plan_data is empty
-            if not plan_data:
-                logger.error("Received empty plan data from OpenAI API")
-                raise ValueError("Received empty plan data from OpenAI API")
-
-            # Validate JSON format
+            
             try:
-                plan_data_json = json.loads(plan_data)
-            except json.JSONDecodeError as e:
-                logger.error(f"Invalid JSON format: {str(e)}")
+                response = await gemini_api_wrapper_json(prompt)
+                logger.info(f"Gemini API response: {response}")
+
+                # plan_data = response.choices[0].message.content.strip().removeprefix('```json').removesuffix('```')
+                plan_data = response
+                logger.debug(f"Plan data: {plan_data}")
+            except Exception as e:
+                logger.error(f"Error in Gemini API wrapper: {str(e)}")
+                raise
+            
+            # response = openai.chat.completions.create(
+            #     model="gpt-4o-mini",
+            #     messages=[{
+            #         "role": "user", 
+            #         "content": f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
+            #         An atomic task is an indivisible unit of work that can be completed using a single tool.
+            #         The task can be done in one action or multiple actions that can be completed using a single tool.
+            #         If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
+            #         If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
+                    
+            #         For each atomic task, provide:
+            #         1. A unique task ID
+            #         2. A concise description
+            #         3. Estimated duration (in minutes)
+            #         4. Micro actions (list of actions that are part of the task)
+            #         5. Any dependencies (list of task IDs that must be completed before this task)
+
+            #         Task description: {data['description']}
+            #         Additional task details: {data}
+
+            #         The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+
+            #         "task_id": "1",
+            #         "description": "Task 1 description",
+            #         "estimated_duration": "10",
+            #         "actions": [],
+            #         "dependencies": [],
+
+            #         return only the plan json object, no additional data is needed, just the plan.
+
+            #         If there are no dependencies, leave that field empty."""
+            #     }]
+            # )
+
+            review_prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
+                    An atomic task is an indivisible unit of work that can be completed using a single tool.
+                    The task can be done in one action or multiple actions that can be completed using a single tool.
+                    If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
+                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
+                    
+                    For each atomic task, provide:
+                    1. A unique task ID
+                    2. A concise description
+                    3. Estimated duration (in minutes)
+                    4. Micro actions (list of actions that are part of the task)
+                    5. Any dependencies (list of task IDs that must be completed before this task)
+
+                    Task description: {data['description']}
+                    Additional task details: {data}
+
+                    The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+
+                    "task_id": "1",
+                    "description": "Task 1 description",
+                    "estimated_duration": "10",
+                    "actions": [],
+                    "dependencies": [],
+
+                    return only the plan json object, no additional data is needed, just the plan.
+
+                    If there are no dependencies, leave that field empty."""
+            
+            try:    
+                review_response = await gemini_api_wrapper_json(review_prompt)
+                logger.info(f"Gemini API response: {review_response}")
+
+                # plan_data = review_response.choices[0].message.content.strip().removeprefix('```json').removesuffix('```')
+                plan_data_json = review_response
+
+                logger.debug(f"Refined plan data: {plan_data_json}")
+            except Exception as e:
+                logger.error(f"Error in Gemini API wrapper: {str(e)}")
                 raise
 
+
+            # # Validate JSON format
+            # try:
+            #     plan_data_json = json.loads(plan_data)
+            # except json.JSONDecodeError as e:
+            #     logger.error(f"Invalid JSON format: {str(e)}")
+            #     raise
+
             plan_graph = PlanGraph()
-            tasks = plan_data_json['plan']
+            if 'plan' not in plan_data_json:
+                tasks = plan_data_json
+            else:
+                tasks = plan_data_json['plan']
             logger.debug(f"Tasks: {tasks}")
             for task in tasks:
                 atomic_task = AtomicTask(
@@ -239,7 +313,7 @@ class PlanningModule:
                 for dep in task.get('dependencies', []):
                     plan_graph.add_dependency(task['task_id'], dep)
             
-            logger.info(f"Plan graph: {plan_graph.draw_graph()}")
+            # logger.info(f"Plan graph: {plan_graph.draw_graph()}")
             return plan_graph
         except Exception as e:
             logger.error(f"Error creating the plan: {str(e)}")

@@ -7,6 +7,7 @@ from utils.logger import logger
 import openai
 import json
 import re
+from utils.gemini import gemini_api_wrapper, gemini_api_wrapper_json
 
 class ToolsMapping(Enum):
     web_browser = "WebBrowser"
@@ -261,7 +262,12 @@ class ActionTransformer:
                     Available methods for {tool_name}:
                     {', '.join(supported_actions)}
 
-                    Return a JSON array of micro actions. Each object must have the following structure:
+                    Return a JSON array of micro actions. Each object must have 4 keys: 
+                    - tool: The name of the tool to use.
+                    - action: The name of the method to call.
+                    - description: A description of the action.
+                    - parameters: The parameters to pass to the method.
+                    The following structure:
                     {{
                         "tool": "{tool_name}",
                         "action": "<method_name>",
@@ -309,20 +315,23 @@ class ActionTransformer:
                     """              
                     try:
                         # Call OpenAI API to get the micro actions
-                        response = openai.chat.completions.create(
-                            model="gpt-4o-mini",
-                            messages=[
-                                {"role": "system", "content": "You are a precise assistant that generates atomic actions based on complex actions and tool code."},
-                                {"role": "user", "content": prompt}
-                            ],
-                            max_tokens=1000,
-                            temperature=0.7  # Adjust this value to control randomness (0.0 for deterministic, 1.0 for more random)
-                        )
+                        # response = openai.chat.completions.create(
+                        #     model="gpt-4o-mini",
+                        #     messages=[
+                        #         {"role": "system", "content": "You are a precise assistant that generates atomic actions based on complex actions and tool code."},
+                        #         {"role": "user", "content": prompt}
+                        #     ],
+                        #     max_tokens=1000,
+                        #     temperature=0.7  # Adjust this value to control randomness (0.0 for deterministic, 1.0 for more random)
+                        # )
+                        # logger.info(f"Calling OpenAI API with prompt: {prompt}")
+                        response = await gemini_api_wrapper_json(f"You are a precise assistant that generates atomic actions based on complex actions and tool code. {prompt}")
+                        logger.info(f"Gemini API response: {response}")
                     except Exception as e:
                         logger.error(f"Error generating micro actions: {str(e)}")
                         return {"error": f"Error generating micro actions - {str(e)}"}
                     
-                    micro_actions_response = response.choices[0].message.content.strip()
+                    micro_actions_response = response
                     logger.debug(f"Raw micro actions response: {micro_actions_response}")
                 except Exception as e:
                     logger.error(f"Error generating micro actions: {str(e)}")
@@ -337,19 +346,71 @@ class ActionTransformer:
 
                     Available methods for {tool_name}:
                     {', '.join(supported_actions)}
-                    """
+                    
+                    Return a JSON array of micro actions. Each object must have 4 keys: 
+                    - tool: The name of the tool to use.
+                    - action: The name of the method to call.
+                    - description: A description of the action.
+                    - parameters: The parameters to pass to the method.
+                    The following structure:
+                    {{
+                        "tool": "{tool_name}",
+                        "action": "<method_name>",
+                        "description": "<description of the action>",
+                        "parameters": {{
+                            "<param_name>": "<param_value>"
+                        }}
+                    }}
 
-                    review_response = openai.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[
-                            {"role": "system", "content": "You are a precise assistant that reviews JSON arrays of micro actions and ensures they adhere to the rules and are valid."},
-                            {"role": "user", "content": review_prompt}
-                        ],
-                        max_tokens=1000,
-                        temperature=0.7
-                    )
+                    Rules:
+                    1. The 'tool' must always be exactly "{tool_name}".
+                    2. The 'action' must be one of the available methods listed above.
+                    3. The 'parameters' must match the exact parameter names and types required by the method.
+                    4. Include only necessary parameters for each action.
+                    5. Generate 2 to 5 atomic actions.
+                    6. Ensure all actions are relevant to the complex action and use only the provided tool code.
+                    7. Do not include any explanations, comments, or additional text in the response.
 
-                    logger.debug(f"Review response: {review_response}")
+                    Example of a valid response for {tool_name}:
+                    
+                    ```json
+                    [
+                        {{
+                            "tool": "{tool_name}",
+                            "action": "{supported_actions[0]}",
+                            "description": "description of the action",
+                            "parameters": {{
+                            "param1": "value1",
+                            "param2": "value2"
+                            }}
+                        }},
+                        {{
+                            "tool": "{tool_name}",
+                            "action": "{supported_actions[0]}",
+                            "description": "description of the action",
+                            "parameters": {{
+                            "param3": "value3",
+                            "param4": "value4"
+                            }}
+                        }}
+                    ]
+                    ```
+                    
+                    Invalid responses will be rejected. Strictly return only the JSON array of micro actions that adhere to the above rules and use only the methods and parameters available in the provided tool code.
+                    """  
+
+                    # review_response = openai.chat.completions.create(
+                    #     model="gpt-4o-mini",
+                    #     messages=[
+                    #         {"role": "system", "content": "You are a precise assistant that reviews JSON arrays of micro actions and ensures they adhere to the rules and are valid."},
+                    #         {"role": "user", "content": review_prompt}
+                    #     ],
+                    #     max_tokens=1000,
+                    #     temperature=0.7
+                    # )
+                    # logger.info(f"Calling OpenAI API with prompt: {review_prompt}")
+                    review_response = await gemini_api_wrapper_json(f"You are a precise assistant that reviews JSON arrays of micro actions and ensures they adhere to the rules and are valid. {review_prompt}")
+                    logger.info(f"Gemini API response: {review_response}")
                 except Exception as e:
                     logger.error(f"Error reviewing micro actions: {str(e)}")
                     return {"error": f"Error reviewing micro actions - {str(e)}"}
@@ -357,7 +418,7 @@ class ActionTransformer:
 
                 try:
                     # Process the response to extract the actions
-                    micro_actions_review_response = review_response.choices[0].message.content.strip()
+                    micro_actions_review_response = review_response
                     if not micro_actions_review_response:
                         logger.error("Received an empty response from OpenAI API.")
                         return {"error": "Received an empty response from OpenAI API."}
@@ -368,31 +429,32 @@ class ActionTransformer:
 
                     # parse the micro_actions array from the response
                     # Extract JSON from the response
-                    json_match = re.search(r'```json(.*?)```', micro_actions_review_response, re.DOTALL)
-                    if json_match:
-                        micro_actions_json = json_match.group(1).strip()
-                    elif micro_actions_review_response.startswith('['):
-                        micro_actions_json = micro_actions_review_response
-                    else:
-                        logger.error("No valid JSON found in the response.")
-                        return {"error": "No valid JSON found in the response."}
+                    # json_match = re.search(r'```json(.*?)```', micro_actions_review_response, re.DOTALL)
+                    # if json_match:
+                    #     micro_actions_json = json_match.group(1).strip()
+                    # elif micro_actions_review_response.startswith('['):
+                    #     micro_actions_json = micro_actions_review_response
+                    # else:
+                    #     logger.error("No valid JSON found in the response.")
+                    #     return {"error": "No valid JSON found in the response."}
+                    micro_actions_json = micro_actions_review_response
                     logger.debug(f"Micro actions JSON: {micro_actions_json}")
                 except Exception as e:
                     logger.error(f"Error extracting micro actions JSON: {str(e)}")
                     return {"error": f"Error extracting micro actions JSON - {str(e)}"}
 
-                # Now parse the JSON
-                try:
-                    micro_actions = json.loads(micro_actions_json)
-                except json.JSONDecodeError as e:
-                    logger.error(f"Error parsing JSON: {str(e)}")
-                    return {"error": f"Error parsing JSON: {str(e)}"}
+                # # Now parse the JSON
+                # try:
+                #     micro_actions = json.loads(micro_actions_json)
+                # except json.JSONDecodeError as e:
+                #     logger.error(f"Error parsing JSON: {str(e)}")
+                #     return {"error": f"Error parsing JSON: {str(e)}"}
 
                 # Here you would need to parse the micro_actions and add them to the complex action
                 # For now, we will just log them
                 # Assuming micro_actions is a list of dictionaries representing atomic actions
                 complex_action.atomic_actions.clear()
-                for action in micro_actions:
+                for action in micro_actions_json:
                     # Convert the string representation of actions back to AtomicAction objects
                     try:
                         action_obj = AtomicAction(**action)

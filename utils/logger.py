@@ -59,7 +59,7 @@ class Logger:
     def info(self, message):
         self.logger.info(f"{self.COLORS['INFO']}INFO: {message}{self.COLORS['RESET']}", stacklevel=2)
 
-    def warn(self, message):
+    def warning(self, message):
         self.logger.warning(f"{self.COLORS['WARNING']}WARNING: {message}{self.COLORS['RESET']}", stacklevel=2)
 
     def error(self, message):

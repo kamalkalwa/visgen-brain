@@ -15,6 +15,7 @@ from python.helpers.dirty_json import DirtyJson
 import json
 import jsonpickle
 from utils.gemini import gemini_api_wrapper, gemini_api_wrapper_json
+from integration.neuron_graph import NeuronAgent
 dotenv.load_dotenv()
 
 # logger = Logger(__name__, env='dev')
@@ -61,10 +62,19 @@ class PlanningModule:
             ValueError: If an unsupported planning type is provided.
         """
         try:
-            logger.info("Processing planning request")
+            logger.info(f"Processing planning request: {data}")
             
-            plan_graph = await self.create_plan(data)
+            # # undo if new architecture fails
+            # plan_graph = await self.create_plan(data)
             
+            neuron_agent = NeuronAgent()
+            logger.info(f"Calling neuron agent to plan and execute")
+            del data['input_data']
+            atomic_task = AtomicTask(**data)
+            # del atomic_task.input_data
+            plan_graph = await neuron_agent.plan_and_execute(atomic_task)
+            
+
             return plan_graph
         except Exception as e:
             logger.error(f"Error processing planning request: {str(e)}")
@@ -169,15 +179,45 @@ class PlanningModule:
             #     }]
             # )
 
-            prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Create a concise detailed plan for the following task, breaking it down into atomic tasks. Review the result and make sure it is optimised, correct and executable.
+            # prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Create a concise detailed plan for the following task, breaking it down into atomic tasks. Review the result and make sure it is optimised, correct and executable.
+            #         An atomic task is an indivisible unit of work that can be completed using a single tool.
+            #         The task can be done in one action or multiple actions that can be completed using a single tool.
+            #         If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
+            #         If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
+                    
+            #         For each atomic task, provide:
+            #         1. A unique task ID
+            #         2. A concise description
+            #         3. Estimated duration (in minutes)
+            #         4. Micro actions (list of actions that are part of the task)
+            #         5. Any dependencies (list of task IDs that must be completed before this task)
+
+            #         Task description: {data['description']}
+            #         Additional task details: {data}
+
+            #         The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+
+            #         "task_id": "1",
+            #         "description": "Task 1 description",
+            #         "estimated_duration": "10",
+            #         "actions": [],
+            #         "dependencies": [],
+
+            #         return only the plan json object, no additional data is needed, just the plan.
+
+            #         If there are no dependencies, leave that field empty."""
+            
+
+            prompt = f"""You are a precise planning assistant that creates plans for tasks. Be deterministic, not probabilistic, and avoid hallucinations. Create a concise, detailed plan for the following task, breaking it down into atomic tasks. Review the result to ensure it is optimized, correct, and executable.
+
                     An atomic task is an indivisible unit of work that can be completed using a single tool.
                     The task can be done in one action or multiple actions that can be completed using a single tool.
-                    If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
-                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
-                    
+                    If the task can be done in one action, provide the action, description, modality (only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}), and parameters in the 'actions' field.
+                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools, and parameters in the 'actions' field.
+
                     For each atomic task, provide:
                     1. A unique task ID
-                    2. A concise description
+                    2. A concise description that includes context from previous tasks if relevant
                     3. Estimated duration (in minutes)
                     4. Micro actions (list of actions that are part of the task)
                     5. Any dependencies (list of task IDs that must be completed before this task)
@@ -185,18 +225,38 @@ class PlanningModule:
                     Task description: {data['description']}
                     Additional task details: {data}
 
-                    The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+                    The plan should be in the following JSON format with root key as 'plan' and value as a list of tasks:
 
-                    "task_id": "1",
-                    "description": "Task 1 description",
-                    "estimated_duration": "10",
-                    "actions": [],
-                    "dependencies": [],
+                    {{
+                        "task_id": "1",
+                        "description": "Task 1 description with context",
+                        "estimated_duration": "10",
+                        "actions": [
+                            {{
+                                "action": "action_name",
+                                "description": "Detailed action description with context",
+                                "modality": "MODALITY_ENUM",
+                                "tool": "TOOL_ENUM",
+                                "parameters": {{
+                                    "param1": "value1",
+                                    "param2": "value2"
+                                }}
+                            }}
+                        ],
+                        "dependencies": []
+                    }}
 
-                    return only the plan json object, no additional data is needed, just the plan.
+                    Important guidelines:
+                    1. Ensure each task description includes context from previous tasks if relevant.
+                    2. Make sure actions within a task are coherent and build upon each other.
+                    3. Use clear, specific language that maintains continuity throughout the plan.
+                    4. Include relevant details from previous tasks in subsequent task descriptions.
+                    5. Ensure that when read in sequence, the tasks form a cohesive and logical plan.
+                    6. If there are no dependencies, leave that field as an empty list.
 
-                    If there are no dependencies, leave that field empty."""
-            
+                    Return only the plan JSON object, no additional data is needed, just the plan.
+                    """
+
             try:
                 response = await gemini_api_wrapper_json(prompt)
                 logger.info(f"Gemini API response: {response}")
@@ -242,15 +302,16 @@ class PlanningModule:
             #     }]
             # )
 
-            review_prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
+            review_prompt = f"""You are a precise planning assistant that creates plans for tasks. Be deterministic, not probabilistic, and avoid hallucinations. Create a concise, detailed plan for the following task, breaking it down into atomic tasks. Review the result to ensure it is optimized, correct, and executable. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
+
                     An atomic task is an indivisible unit of work that can be completed using a single tool.
                     The task can be done in one action or multiple actions that can be completed using a single tool.
-                    If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
-                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
-                    
+                    If the task can be done in one action, provide the action, description, modality (only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}), and parameters in the 'actions' field.
+                    If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools, and parameters in the 'actions' field.
+
                     For each atomic task, provide:
                     1. A unique task ID
-                    2. A concise description
+                    2. A concise description that includes context from previous tasks if relevant
                     3. Estimated duration (in minutes)
                     4. Micro actions (list of actions that are part of the task)
                     5. Any dependencies (list of task IDs that must be completed before this task)
@@ -258,17 +319,64 @@ class PlanningModule:
                     Task description: {data['description']}
                     Additional task details: {data}
 
-                    The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+                    The plan should be in the following JSON format with root key as 'plan' and value as a list of tasks:
 
-                    "task_id": "1",
-                    "description": "Task 1 description",
-                    "estimated_duration": "10",
-                    "actions": [],
-                    "dependencies": [],
+                    {{
+                        "task_id": "1",
+                        "description": "Task 1 description with context",
+                        "estimated_duration": "10",
+                        "actions": [
+                            {{
+                                "action": "action_name",
+                                "description": "Detailed action description with context",
+                                "modality": "MODALITY_ENUM",
+                                "tool": "TOOL_ENUM",
+                                "parameters": {{
+                                    "param1": "value1",
+                                    "param2": "value2"
+                                }}
+                            }}
+                        ],
+                        "dependencies": []
+                    }}
 
-                    return only the plan json object, no additional data is needed, just the plan.
+                    Important guidelines:
+                    1. Ensure each task description includes context from previous tasks if relevant.
+                    2. Make sure actions within a task are coherent and build upon each other.
+                    3. Use clear, specific language that maintains continuity throughout the plan.
+                    4. Include relevant details from previous tasks in subsequent task descriptions.
+                    5. Ensure that when read in sequence, the tasks form a cohesive and logical plan.
+                    6. If there are no dependencies, leave that field as an empty list.
 
-                    If there are no dependencies, leave that field empty."""
+                    Return only the plan JSON object, no additional data is needed, just the plan.
+            """
+            # review_prompt = f"""You are a precise planning assistant that creates plans for tasks. deterministic, not probabilsitic, not prone to hallucinations. Review the plan and make sure it is optimised, correct and executable. plan: {plan_data}
+            #         An atomic task is an indivisible unit of work that can be completed using a single tool.
+            #         The task can be done in one action or multiple actions that can be completed using a single tool.
+            #         If the task can be done in one action, provide the action, description, modality(only from enum: ({' | '.join(Modality.__members__.keys())})), tool from enum: ({' | '.join(ToolsAvailable.__members__.keys())}) and parameters in the 'actions' field.
+            #         If the task can be done in multiple actions, provide a list of actions, descriptions, modalities, tools and parameters in the 'actions' field.
+                    
+            #         For each atomic task, provide:
+            #         1. A unique task ID
+            #         2. A concise description
+            #         3. Estimated duration (in minutes)
+            #         4. Micro actions (list of actions that are part of the task)
+            #         5. Any dependencies (list of task IDs that must be completed before this task)
+
+            #         Task description: {data['description']}
+            #         Additional task details: {data}
+
+            #         The plan should be in the following json format with root key as 'plan' and value as a list of tasks:
+
+            #         "task_id": "1",
+            #         "description": "Task 1 description",
+            #         "estimated_duration": "10",
+            #         "actions": [],
+            #         "dependencies": [],
+
+            #         return only the plan json object, no additional data is needed, just the plan.
+
+            #         If there are no dependencies, leave that field empty."""
             
             try:    
                 review_response = await gemini_api_wrapper_json(review_prompt)
@@ -313,7 +421,7 @@ class PlanningModule:
                 for dep in task.get('dependencies', []):
                     plan_graph.add_dependency(task['task_id'], dep)
             
-            # logger.info(f"Plan graph: {plan_graph.draw_graph()}")
+            logger.info(f"Plan graph: {plan_graph.draw_graph()}")
             return plan_graph
         except Exception as e:
             logger.error(f"Error creating the plan: {str(e)}")

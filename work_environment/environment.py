@@ -338,7 +338,7 @@ class Environment(BaseModel):
 
         # Create and add tasks using TaskInput schema
         task1_input = Task(
-            description="write a summary of Andrej karpathy youtube video makemore part 1 and part 2",
+            description="write a summary of Andrej karpathy youtube video makemore part 1 and part 2 and his github repo of micrograd",
             type="planning",
             status=TaskStatus.PENDING,
             task_type="design",
@@ -381,27 +381,27 @@ class Environment(BaseModel):
         # )
         # self.add_task(task2_input)
 
-        task3_input = Task(
-            description="Find me a good wiper on amazon.in",
-            type="development",
-            status=TaskStatus.PENDING,
-            task_type="development",
-            priority=TaskPriority.MEDIUM,  # Use TaskPriority.MEDIUM
-            assigned_to=None,
-            deadline=None,
-            estimated_time=timedelta(hours=20),
-            actual_time=timedelta(hours=0),
-            # required_skills=["programming"],
-            # created_at=datetime.utcnow(),
-            # updated_at=None,
-            dependencies=set(),
-            tags=["development", "core"],
-            recurrence_pattern=None,
-            complexity=4,
-            context={},
-            metadata={}
-        )
-        self.add_task(task3_input)
+        # task3_input = Task(
+        #     description="Find me a good mouse on amazon.in",
+        #     type="development",
+        #     status=TaskStatus.PENDING,
+        #     task_type="development",
+        #     priority=TaskPriority.MEDIUM,  # Use TaskPriority.MEDIUM
+        #     assigned_to=None,
+        #     deadline=None,
+        #     estimated_time=timedelta(hours=20),
+        #     actual_time=timedelta(hours=0),
+        #     # required_skills=["programming"],
+        #     # created_at=datetime.utcnow(),
+        #     # updated_at=None,
+        #     dependencies=set(),
+        #     tags=["development", "core"],
+        #     recurrence_pattern=None,
+        #     complexity=4,
+        #     context={},
+        #     metadata={}
+        # )
+        # self.add_task(task3_input)
 
         # Add more sample data as needed
 

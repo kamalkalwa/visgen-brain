@@ -7,6 +7,7 @@ from typing import List, Optional, Any, Dict
 from typing_extensions import TypedDict
 import re
 import time
+import json
 
 # LangChain and related imports
 from langchain_core.messages import BaseMessage, SystemMessage
@@ -19,8 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langchain_core.runnables import RunnableLambda
 
 # Playwright import
-from playwright.async_api import Page, async_playwright
-
+from playwright.async_api import Page, async_playwright, TimeoutError as PlaywrightTimeoutError
 # IPython import (if needed)
 from IPython import display
 
@@ -38,7 +38,7 @@ from langchain_core.prompts import PromptTemplate
 from langchain_core.prompts import PromptTemplate
 from langchain_core.prompts.image import ImagePromptTemplate
 
-from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception_type
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -46,6 +46,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from sentence_transformers import SentenceTransformer
 import torch
 from urllib.parse import urlparse
+from functools import lru_cache
 
 model = SentenceTransformer('all-MiniLM-L6-v2')
 
@@ -80,12 +81,24 @@ class AgentState(TypedDict):
     # A system message (or messages) containing the intermediate steps
     scratchpad: List[BaseMessage]
     observation: str  # The most recent response from a tool
-    task_objective: str  # The task objective
+    # task_objective: str  # The task objective
     subtasks: List[Dict[str, str]]  # The subtasks
     current_subtask: int  # The current subtask
     action_history: List[Dict[str, Any]]  # The action history
     start_time: float  # The start time of the task
     refocus_attempts: int  # The number of refocus attempts
+
+import io
+from PIL import Image
+
+async def capture_screenshot(page):
+    screenshot = await page.screenshot(type='jpeg', quality=80)
+    img = Image.open(io.BytesIO(screenshot))
+    img.thumbnail((800, 600))  # Resize image to reduce size
+    buffered = io.BytesIO()
+    img.save(buffered, format="JPEG")
+    return base64.b64encode(buffered.getvalue()).decode()
+
 
 async def click(state: AgentState):
     logger.info(f"Clicking: {state}")
@@ -116,14 +129,17 @@ async def type_text(state: AgentState):
     logger.info(f"Typing text: {state}")
     try:
         page = state["page"]
-        type_args = state["prediction"]["args"]
+        # type_args = state["prediction"]["args"]
+        type_args = state["prediction"].get("args", [])
         if type_args is None or len(type_args) != 2:
             return (
                 f"Failed to type in element from bounding box labeled as number {type_args}"
             )
         bbox_id = type_args[0]
         bbox_id = int(bbox_id)
-        bbox = state["bboxes"][bbox_id]
+        # bbox = state["bboxes"][bbox_id]
+        bboxes = state.get("bboxes", [])
+        bbox = bboxes[bbox_id]
         x, y = bbox["x"], bbox["y"]
         text_content = type_args[1]
         await page.mouse.click(x, y)
@@ -206,14 +222,14 @@ async def refocus(state: AgentState):
     logger.info(f"Refocusing on the original task: {state}")
     try:
         current_subtask = state["subtasks"][state["current_subtask"]]
-        refocus_prompt = f"The current task objective is: {state['task_objective']}\nWe are currently working on {current_subtask}.\nAction history: {state['action_history']}\nSuggest a relevant task among the subtasks: {state['subtasks']}"
+        refocus_prompt = f"The current task objective is: {state['input']}\nWe are currently working on {current_subtask}.\nAction history: {state['action_history']}\nSuggest a relevant task among the subtasks: {state['subtasks']}"
         
         try:
             refocus_query = await llm.ainvoke(refocus_prompt)
             logger.debug(f"Refocus query: {refocus_query}")
         except Exception as e:
             logger.error(f"Error generating refocus query: {str(e)}")
-            refocus_query = f"continue {state['task_objective']}"
+            refocus_query = f"continue {state['input']}"
 
         page = state["page"]
         try:
@@ -249,6 +265,19 @@ async def refocus(state: AgentState):
         state["observation"] = f"Failed to refocus due to an unexpected error: {str(e)}"
         return state
         
+def answer(state: AgentState):
+    logger.info(f"Answering: {state}")
+    try:
+        prediction = state.get("prediction", {})
+        args = prediction.get("args", [])
+        if args and isinstance(args, list) and len(args) > 0:
+            return args[0]
+        else:
+            logger.warning("No valid answer found in prediction args")
+            return "No answer available"
+    except Exception as e:
+        logger.error(f"Error in answer function: {str(e)}")
+        return "Error occurred while retrieving the answer"
 
 def calculate_semantic_similarity(text1: str, text2: str) -> float:
     logger.info(f"Calculating semantic similarity: {text1} and {text2}")
@@ -261,12 +290,12 @@ def calculate_semantic_similarity(text1: str, text2: str) -> float:
         logger.error(f"Error in calculate_semantic_similarity: {str(e)}")
         return 0.0  # Return lowest similarity on error
 
-def is_relevant_domain(url: str, task_objective: str) -> bool:
-    logger.info(f"Checking if domain is relevant: {url} for {task_objective}")
+def is_relevant_domain(url: str, input_objective: str) -> bool:
+    logger.info(f"Checking if domain is relevant: {url} for {input_objective}")
     try:
         domain = urlparse(url).netloc
         logger.debug(f"Extracted domain: {domain}")
-        is_relevant = calculate_semantic_similarity(domain, task_objective) > 0.3
+        is_relevant = calculate_semantic_similarity(domain, input_objective) > 0.3
         logger.debug(f"Domain relevance: {is_relevant}")
         return is_relevant
     except Exception as e:
@@ -277,13 +306,13 @@ async def is_task_relevant(state: AgentState) -> bool:
     logger.info(f"Checking if task is relevant: {state}")
     try:
         page = state["page"]
-        task_objective = state["task_objective"]
+        input_objective = state["input"]
         
         # Check URL relevance
         try:
             current_url = await page.url
             logger.debug(f"Current URL: {current_url}")
-            if not is_relevant_domain(current_url, task_objective):
+            if not is_relevant_domain(current_url, input_objective):
                 logger.debug("URL is not relevant to the task objective.")
                 return False
         except Exception as e:
@@ -294,7 +323,7 @@ async def is_task_relevant(state: AgentState) -> bool:
         try:
             page_title = await page.title()
             logger.debug(f"Page title: {page_title}")
-            title_similarity = calculate_semantic_similarity(page_title, task_objective)
+            title_similarity = calculate_semantic_similarity(page_title, input_objective)
             logger.debug(f"Title similarity: {title_similarity}")
         except Exception as e:
             logger.error(f"Error checking title relevance: {str(e)}")
@@ -304,7 +333,7 @@ async def is_task_relevant(state: AgentState) -> bool:
         try:
             visible_text = await page.evaluate('() => document.body.innerText')
             logger.debug(f"Visible text content length: {len(visible_text)}")
-            content_similarity = calculate_semantic_similarity(visible_text, task_objective)
+            content_similarity = calculate_semantic_similarity(visible_text, input_objective)
             logger.debug(f"Content similarity: {content_similarity}")
         except Exception as e:
             logger.error(f"Error checking content relevance: {str(e)}")
@@ -322,7 +351,7 @@ async def is_task_relevant(state: AgentState) -> bool:
         relevance_score = (
             title_similarity * 0.3 +
             content_similarity * 0.5 +
-            (0.2 if has_video and "video" in task_objective.lower() else 0)
+            (0.2 if has_video and "video" in input_objective.lower() else 0)
         )
         logger.debug(f"Combined relevance score: {relevance_score}")
         
@@ -336,7 +365,7 @@ async def is_task_relevant(state: AgentState) -> bool:
             # Consult LLM for borderline cases
             try:
                 prompt = f"""
-                Task Objective: {task_objective}
+                Task Objective: {input_objective}
                 Current URL: {current_url}
                 Page Title: {page_title}
                 Content Similarity: {content_similarity}
@@ -346,7 +375,7 @@ async def is_task_relevant(state: AgentState) -> bool:
                 Answer with 'Yes' or 'No' and provide a brief explanation.
                 """
                 logger.debug("Consulting LLM for relevance.")
-                response = await llm.apredict(prompt)
+                response = await cached_llm_predict(prompt)
                 is_relevant = response.lower().startswith('yes')
                 logger.debug(f"LLM response: {response}, is relevant: {is_relevant}")
                 return is_relevant
@@ -367,6 +396,12 @@ with open(f"./tools/mark_page.js") as f:
         logger.error(f"Error in mark_page: {str(e)}")
         raise RuntimeError(f"Error in mark_page: {str(e)}")
 
+# @retry(
+#     stop=stop_after_attempt(3),
+#     wait=wait_exponential(multiplier=1, min=2, max=10),
+#     retry=retry_if_exception_type((Exception,)),
+#     reraise=True
+# )
 @chain_decorator
 async def mark_page(page):
     logger.info(f"Marking page: {page}")
@@ -377,24 +412,39 @@ async def mark_page(page):
             return {"img": None, "bboxes": []}
 
         await page.evaluate(mark_page_script)
+        
+        bboxes = None
         for _ in range(10):
             try:
                 bboxes = await page.evaluate("markPage()")
-                break
-            except Exception:
-                # May be loading...
-                asyncio.sleep(3)
-        screenshot = await page.screenshot()
+                if bboxes:
+                    break
+            except Exception as e:
+                logger.warning(f"Error while marking page, retrying: {str(e)}")
+                await asyncio.sleep(3)
+        
+        if not bboxes:
+            raise Exception("Failed to mark page after multiple attempts")
+
+        screenshot = await capture_screenshot(page)
+        
         # Ensure the bboxes don't follow us around
         await page.evaluate("unmarkPage()")
+        
         return {
-            "img": base64.b64encode(screenshot).decode(),
+            "img": screenshot,
             "bboxes": bboxes,
         }
     except Exception as e:
         logger.error(f"Error in mark_page: {str(e)}")
         raise RuntimeError(f"Error in mark_page: {str(e)}")
-
+    
+# @retry(
+#     stop=stop_after_attempt(3),
+#     wait=wait_exponential(multiplier=1, min=2, max=10),
+#     retry=retry_if_exception_type((Exception,)),
+#     reraise=True
+# )
 async def annotate(state):
     logger.info(f"Annotating: {state}")
     try:
@@ -415,7 +465,7 @@ def format_descriptions(state):
             el_type = bbox.get("type")
             labels.append(f'{i} (<{el_type}/>): "{text}"')
         bbox_descriptions = "\nValid Bounding Boxes:\n" + "\n".join(labels)
-        task_info = f"\nCurrent Task Objective: {state['task_objective']}\n"
+        task_info = f"\nCurrent Input Objective: {state['input']}\n"
         task_info += f"Current Subtask: {state['subtasks'][state['current_subtask']]['description']}\n"
         # scratchpad = state.get("scratchpad", [])
         # if isinstance(scratchpad, list) and len(scratchpad) > 0 and isinstance(scratchpad[0], tuple):
@@ -531,13 +581,70 @@ def log_parsing(x):
     return x
 
 prompt = ChatPromptTemplate.from_messages([
-    # ("system", "Imagine you are a robot browsing the web, just like humans. Now you need to complete a task. In each iteration, you will receive an Observation that includes a screenshot of a webpage and some texts. This screenshot will feature Numerical Labels placed in the TOP LEFT corner of each Web Element. Carefully analyze the visual information to identify the Numerical Label corresponding to the Web Element that requires interaction, then follow the guidelines and choose one of the following actions:\n\n1. Click a Web Element.\n2. Delete existing content in a textbox and then type content.\n3. Scroll up or down.\n4. Wait \n5. Go back\n7. Return to google to start over.\n8. Respond with the final answer\n\nCorrespondingly, Action should STRICTLY follow the format:\n\n- Click [Numerical_Label] \n- Type [Numerical_Label]; [Content] \n- Scroll [Numerical_Label or WINDOW]; [up or down] \n- Wait \n- GoBack\n- Google\n- ANSWER; [content]\n\nKey Guidelines You MUST follow:\n\n* Action guidelines *\n1) Execute only one action per iteration.\n2) When clicking, always use the Numerical Label.\n3) For typing, specify both the Numerical Label and the content.\n4) Use precise Numerical Labels for scrolling.\n5) Utilize 'Wait' when page loading is anticipated.\n6) Apply 'GoBack' to return to the previous page.\n7) Use 'Google' to start a new search from Google's homepage.\n8) Provide the final answer with 'ANSWER' when the task is complete.\n\n* Task completion guidelines *\n1) Accomplish the task efficiently.\n2) Avoid unnecessary actions.\n3) Provide clear, concise final answers.\n\n* Error handling *\n1) If an action fails, try an alternative approach.\n2) If stuck, use 'Google' to start over.\n\nRemember, your goal is to complete the given task effectively and efficiently."),
-    ("system", "Imagine you are a robot browsing the web, just like humans. Now you need to complete a task. In each iteration, you will receive an Observation that includes a screenshot of a webpage and some texts. This screenshot will\nfeature Numerical Labels placed in the TOP LEFT corner of each Web Element. Carefully analyze the visual\ninformation to identify the Numerical Label corresponding to the Web Element that requires interaction, then follow\nthe guidelines and choose one of the following actions:\n\n1. Click a Web Element.\n2. Delete existing content in a textbox and then type content.\n3. Scroll up or down.\n4. Wait \n5. Go back\n6. Return to google to start over.\n7. Refocus action on task objective\n8. Respond with the final answer\n\nCorrespondingly, Action should STRICTLY follow the format:\n\n- Click [Numerical_Label] \n- Type [Numerical_Label]; [Content] \n- Scroll [Numerical_Label or WINDOW]; [up or down] \n- Wait \n- GoBack\n- Google\n- ANSWER; [content]\n\nKey Guidelines You MUST follow:\n\n* Action guidelines *\n1) Execute only one action per iteration.\n2) When clicking or typing, ensure to select the correct bounding box.\n3) Numeric labels lie in the top-left corner of their corresponding bounding boxes and are colored the same.\n\n* Web Browsing Guidelines *\n1) Don't interact with useless web elements like Login, Sign-in, donation that appear in Webpages\n2) Select strategically to minimize time wasted.\n\nYour reply should strictly follow the format:\n\nThought: {{Your brief thoughts (briefly summarize the info that will help ANSWER)}}\nAction: {{One Action format you choose}}\nThen the User will provide:\nObservation: {{A labeled screenshot Given by User}}\n"),
-    ("human", "{input}\n\n{task_info}\n\n{img}\n\n{bbox_descriptions}\n\n{scratchpad}")
+    # ("system", "Imagine you are a robot browsing the web, just like humans. Now you need to complete a task. In each iteration, you will receive an Observation that includes a screenshot of a webpage and some texts. This screenshot will\nfeature Numerical Labels placed in the TOP LEFT corner of each Web Element. Carefully analyze the visual\ninformation to identify the Numerical Label corresponding to the Web Element that requires interaction, then follow\nthe guidelines and choose one of the following actions:\n\n1. Click a Web Element.\n2. Delete existing content in a textbox and then type content.\n3. Scroll up or down.\n4. Wait \n5. Go back\n6. Return to google to start over.\n7. Respond with the final answer\n8. Refocus action on task objective\n\nCorrespondingly, Action should STRICTLY follow the format:\n\n- Click [Numerical_Label] \n- Type [Numerical_Label]; [Content] \n- Scroll [Numerical_Label or WINDOW]; [up or down] \n- Wait \n- GoBack\n- Google\n- ANSWER; [content] \n- Refocus\n\nKey Guidelines You MUST follow:\n\n* Action guidelines *\n1) Execute only one action per iteration.\n2) When clicking or typing, ensure to select the correct bounding box.\n3) Numeric labels lie in the top-left corner of their corresponding bounding boxes and are colored the same.\n\n* Web Browsing Guidelines *\n1) Don't interact with useless web elements like Login, Sign-in, donation that appear in Webpages\n2) Select strategically to minimize time wasted.\n\nYour reply should strictly follow the format:\n\nThought: {{Your brief thoughts (briefly summarize the info that will help ANSWER)}}\nAction: {{One Action format you choose}}\nThen the User will provide:\nObservation: {{A labeled screenshot Given by User}}\n"),
+    ("system", """Imagine you are a robot browsing the web, just like humans. Now you need to complete a task. In each iteration, you will receive an Observation that includes a screenshot of a webpage and some texts. This screenshot will
+                    feature Numerical Labels placed in the TOP LEFT corner of each Web Element. Carefully analyze the visual
+                    information to identify the Numerical Label corresponding to the Web Element that requires interaction, then follow
+                    the guidelines and choose one of the following actions:
+
+                    1. Click a Web Element.
+                    2. Delete existing content in a textbox and then type content.
+                    3. Scroll up or down.
+                    4. Wait 
+                    5. Go back
+                    6. Return to google to start over.
+                    7. Respond with the final answer if confidence > 0.9
+                    8. Refocus action on task objective
+
+                    Correspondingly, Action should STRICTLY follow the format:
+
+                    - Click [Numerical_Label] 
+                    - Type [Numerical_Label]; [Content] 
+                    - Scroll [Numerical_Label or WINDOW]; [up or down] 
+                    - Wait 
+                    - GoBack
+                    - Google
+                    - ANSWER; [content] 
+                    - Refocus
+
+                    Key Guidelines You MUST follow:
+
+                    * Action guidelines *
+                    1) Execute only one action per iteration.
+                    2) When clicking or typing, ensure to select the correct bounding box.
+                    3) Numeric labels lie in the top-left corner of their corresponding bounding boxes and are colored the same.
+
+                    * Web Browsing Guidelines *
+                    1) Don't interact with useless web elements like Login, Sign-in, donation that appear in Webpages
+                    2) Skip ads, popups and other non-relevant content.
+                    3) Incase you see captchas, try solving them mimicking a real mouse movements like humans(dragging mouse pointer in non-linear way)
+                    3) Always check if you are on the correct webURL before interacting with the web elements.
+                    4) If you are on the correct webURL, then interact with the web elements.
+                    5) If you are not on the correct webURL, then navigate back to the correct webURL.
+                    6) Select strategically to minimize time wasted.
+
+                    * Task Completion Guidelines *
+                    1) Constantly evaluate if the current state matches the task objective.
+                    2) If the task objective has been achieved, respond with ANSWER only after confidence > 0.9.
+                    3) Do not perform unnecessary actions after the task is complete.
+                    4) If you're on the correct webURL and see current content matches the task objective, use ANSWER to indicate completion.
+
+                    Your reply should strictly follow the format:
+
+                    Thought: {{Your brief thoughts (briefly summarize the info that will help ANSWER)}}
+                    Action: {{One Action format you choose}}
+
+                    Then the User will provide:
+                    Observation: {{A labeled screenshot Given by User}}
+                    """),
+    ("human", "{task_info}\n\n{input}\n\n{img}\n\n{bbox_descriptions}\n\n{scratchpad}")
 ])
 
 llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro-latest", max_tokens=4096)
 
+@lru_cache(maxsize=100)
+async def cached_llm_predict(prompt: str):
+    return await llm.apredict(prompt)
 
 agent = (
     annotate
@@ -593,6 +700,8 @@ graph_builder.add_edge(START, "agent")
 graph_builder.add_node("update_scratchpad", update_scratchpad)
 graph_builder.add_edge("update_scratchpad", "agent")
 
+
+
 tools = {
     "Click": click,
     "Type": type_text,
@@ -600,6 +709,7 @@ tools = {
     "Wait": wait,
     "GoBack": go_back,
     "Google": to_google,
+    "ANSWER": answer,
     "Refocus": refocus,
 }
 
@@ -630,26 +740,73 @@ graph_builder.add_conditional_edges("agent", select_tool)
 
 graph = graph_builder.compile()
 
-async def create_subtasks(task_objective):
-    logger.info(f"Creating subtasks for objective: {task_objective}")
+async def create_subtasks(input_objective):
+    logger.info(f"Creating subtasks for objective: {input_objective}")
     try:
-        # Prompt for the LLM to create subtasks
+        # subtask_prompt = f"""
+        # Analyze the following task objective in the context of web browsing and break it down appropriately:
+
+        # Task Objective: {task_objective}
+        # Available tools for browser: {list(tools.keys())}
+
+        # Instructions:
+        # 1. If the task is a simple, atomic action (like clicking a specific button or typing a short query), 
+        #    return it as a single subtask.
+        # 2. For complex tasks, break them down into 2-5 logical subtasks.
+        # 3. Consider the context of web browsing and the available tools.
+        # 4. Ensure each subtask is concrete and actionable.
+        # 5. Maintain the overall context and goal of the main task in each subtask.
+
+        # Please list the subtask(s) in the following format:
+        # 1. [Subtask 1 description]
+        # 2. [Subtask 2 description]
+        # ...
+
+        # Remember: The number of subtasks should reflect the complexity of the main task. 
+        # Simple tasks might have only one subtask, while complex ones could have up to five.
+        # """
+
         subtask_prompt = f"""
-        Given the following task objective, break it down into 3-5 logical subtasks:
+        Analyze the following task objective in the context of web browsing and break it down into appropriate subtasks:
 
-        Task Objective: {task_objective}
+        Task Objective: {input_objective}
+        Available tools for browser: {list(tools.keys())}
 
-        Please list the subtasks in the following format:
-        1. [Subtask 1 description]
-        2. [Subtask 2 description]
-        3. [Subtask 3 description]
+        Instructions:
+        1. For simple, direct actions (e.g., navigating to a specific URL, clicking a button, or typing a short query):
+        - Create a single, precise subtask.
+        - Example: "Navigate directly to https://www.youtube.com"
+
+        2. For more complex tasks:
+        - Break down into 2-5 logical, sequential subtasks.
+        - Each subtask should be a concrete, actionable step.
+
+        3. Consider the current context:
+        - If already on the correct website, focus on subsequent actions.
+        - If navigation is needed, make it the first subtask.
+
+        4. Utilize available tools effectively:
+        - Prefer direct actions (e.g., 'Type' for URL entry) over indirect ones (e.g., searching).
+        - Use 'Click' for interacting with page elements.
+        - Use 'Wait' only when necessary for page loading.
+
+        5. Maintain task continuity:
+        - Ensure each subtask logically leads to the next.
+        - The final subtask should align with the overall objective.
+
+        Please list the subtask(s) in the following format:
+        1. [Specific, actionable subtask description]
+        2. [Next logical step]
         ...
 
-        Ensure each subtask is a concrete, actionable step towards completing the main objective.
+        Remember: 
+        - Adapt the number and complexity of subtasks to the main objective.
+        - Simple tasks might have only one subtask, while complex ones could have up to five.
+        - Be as specific and direct as possible in each subtask description.
         """
 
         # Use the LLM to generate subtasks
-        subtasks_response = await llm.apredict(subtask_prompt)
+        subtasks_response = await cached_llm_predict(subtask_prompt)
 
         # Parse the LLM response into a list of subtasks
         subtasks = []
@@ -659,16 +816,38 @@ async def create_subtasks(task_objective):
                 subtasks.append({"description": subtask, "completed": False})
 
         if not subtasks:
-            logger.warning("No subtasks were generated. Using default subtasks.")
-            subtasks = [{"description": f"Subtask {i+1}: {task_objective}", "completed": False} for i in range(3)]
+            logger.warning("No subtasks were generated. Using the main task as a single subtask.")
+            subtasks = [{"description": input_objective, "completed": False}]
 
         logger.info(f"Created subtasks: {subtasks}")
         return subtasks
 
     except Exception as e:
         logger.error(f"Error in create_subtasks: {str(e)}")
-        # If there's an error, return default subtasks
-        return [{"description": f"Subtask {i+1}: {task_objective}", "completed": False} for i in range(3)]
+        # If there's an error, return the main task as a single subtask
+        return [{"description": input_objective, "completed": False}]
+    
+async def check_task_relevance(state):
+    logger.info(f"Checking task relevance: {state}")
+    try:
+        if state.get("steps_since_last_relevance_check", 0) >= 3:  # Check every 5 steps
+            try:
+                if len(state["observation"] or []) > 0 and not await is_task_relevant(state):
+                    logger.warning("Task deviation detected. Refocusing.")
+                    if state["refocus_attempts"] < 3:
+                        state = await refocus(state)
+                    else:
+                        logger.warning("Max refocus attempts reached. Continuing with current path.")
+            except Exception as e:
+                logger.error(f"Error in task relevance check: {str(e)}")
+            finally:
+                state["steps_since_last_relevance_check"] = 0
+        else:
+            state["steps_since_last_relevance_check"] = state.get("steps_since_last_relevance_check", 0) + 1
+        return state
+    except Exception as e:
+        logger.error(f"Error in check_task_relevance: {str(e)}")
+        raise RuntimeError(f"Error in check_task_relevance: {str(e)}")
 
 class WebBrowser:
     def __init__(self):
@@ -712,9 +891,9 @@ class WebBrowser:
             event_stream = graph.astream(
                 {
                     "page": self.page,
+                    # "task_objective": initial_state["task_objective"],
                     "input": initial_state["input"],
                     "scratchpad": initial_state["scratchpad"],
-                    "task_objective": initial_state["task_objective"],
                     "subtasks": initial_state["subtasks"],
                     "current_subtask": initial_state["current_subtask"],
                     "action_history": initial_state["action_history"],
@@ -729,7 +908,7 @@ class WebBrowser:
             steps = []
             async for event in event_stream:
                 if "agent" not in event:
-                    logger.warn(f"Unexpected message type: {type(event)} at position {event}")
+                    logger.warning(f"Unexpected message type: {type(event)} at position {event}")
                     continue # Skip unexpected messages
                 state = event["agent"] or {}
                 pred = state.get("prediction") or {}
@@ -742,13 +921,14 @@ class WebBrowser:
                 logger.debug(f"Action Input: {action_input}")
 
                 try:
-                    if len(state["observation"] or []) > 0 and not is_task_relevant(state):
-                        logger.warn("Task deviation detected. Refocusing.")
-                        if state["refocus_attempts"] < 3:  # Limit refocus attempts
-                            state = await refocus(state)
-                            continue
-                        else:
-                            logger.warn("Max refocus attempts reached. Continuing with current path.")
+                    # if len(state["observation"] or []) > 0 and not is_task_relevant(state):
+                    #     logger.warning("Task deviation detected. Refocusing.")
+                    #     if state["refocus_attempts"] < 3:  # Limit refocus attempts
+                    #         state = await refocus(state)
+                    #         continue
+                    #     else:
+                    #         logger.warning("Max refocus attempts reached. Continuing with current path.")
+                    state = await check_task_relevance(state)
                 except Exception as e:
                     logger.error(f"Error in task relevance check: {str(e)}")
                     continue
@@ -761,6 +941,7 @@ class WebBrowser:
                     if action == "ANSWER":
                         state["subtasks"][state["current_subtask"]]["status"] = "completed"
                         state["current_subtask"] += 1
+                        state["input"] = state["subtasks"][state["current_subtask"]]["description"]
                         if state["current_subtask"] >= len(state["subtasks"]):
                             final_answer = action_input[0]
                             break
@@ -812,13 +993,13 @@ class WebBrowser:
             await self.initialize()
             if not self.page or self.page.is_closed():
                 raise RuntimeError("Page is not initialized or has been closed")
-            task_objective = kwargs['description']
-            subtasks = await create_subtasks(task_objective)
+            input_objective = kwargs['description']+ "\n\n parameters: "+json.dumps(kwargs['parameters'])
+            subtasks = await create_subtasks(input_objective)
             initial_state = {
                 "page": self.page,
-                "input": task_objective,
+                # "task_objective": subtasks[0]["description"],
+                "input": input_objective,
                 "scratchpad": [],
-                "task_objective": task_objective,
                 "observation": "",
                 "subtasks": subtasks,
                 "current_subtask": 0,
@@ -826,11 +1007,36 @@ class WebBrowser:
                 "start_time": time.time(),
                 "refocus_attempts": 0,
             }
-            response = await self.call_agent(initial_state)
-            logger.info(f"Response: {response}")
-            logger.info(f"Page: {self.page}")
-            logger.info(f"Self: {self}")
-            return response
+
+            max_retries = 3
+            retry_count = 0
+            
+            while retry_count < max_retries:
+                try:
+                    response = await self.call_agent(initial_state)
+                    logger.info(f"Response: {response}")
+                    logger.info(f"Page: {self.page}")
+                    logger.info(f"Self: {self}")
+                    return response
+                except PlaywrightTimeoutError as e:
+                    logger.error(f"Timeout error occurred: {str(e)}")
+                    retry_count += 1
+                    if retry_count < max_retries:
+                        logger.info(f"Retrying... Attempt {retry_count} of {max_retries}")
+                        await asyncio.sleep(2 ** retry_count)  # Exponential backoff
+                    else:
+                        logger.error("Max retries exceeded. Attempting recovery.")
+                        recovery_successful = await self.attempt_recovery(initial_state)
+                        if recovery_successful:
+                            retry_count = 0
+                        else:
+                            logger.error("Recovery failed. Aborting execution.")
+                            raise RuntimeError("Failed to recover from errors")
+                except Exception as e:
+                    logger.error(f"Unexpected error occurred: {str(e)}")
+                    raise RuntimeError(f"Unexpected error: {str(e)}")
+        
+            return self.state
         except Exception as e:
             logger.error(f"Error in execute: {str(e)}")
             raise RuntimeError(f"Error in execute: {str(e)}")
@@ -842,8 +1048,8 @@ class WebBrowser:
 # Usage example
 async def main():
     web_browser = WebBrowser()
-    response = await web_browser.execute("watch andrej karpathy make more video part 1 and part 2")
-    logger.info(response)
+    # response = await web_browser.execute("watch andrej karpathy make more video part 1 and part 2")
+    # logger.info(response)
 
 if __name__ == "__main__":
     asyncio.run(main())

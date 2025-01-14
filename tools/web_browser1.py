@@ -902,7 +902,7 @@ if __name__ == "__main__":
 #             async for event in event_stream:
 #                 logger.debug(f"Received event: {event}")  # Log the entire event for inspection
 #                 if "agent" not in event:
-#                     logger.warn(f"Unexpected message type: {type(event)} at position {event}")
+#                     logger.warning(f"Unexpected message type: {type(event)} at position {event}")
 #                     continue  # Skip unexpected messages
                 
 #                 state = event["agent"]
@@ -918,12 +918,12 @@ if __name__ == "__main__":
 
 #                 try:
 #                     if len(state["observation"]) > 0 and not is_task_relevant(state):
-#                         logger.warn("Task deviation detected. Refocusing.")
+#                         logger.warning("Task deviation detected. Refocusing.")
 #                         if state["refocus_attempts"] < 3:  # Limit refocus attempts
 #                             state = await refocus(state)
 #                             continue
 #                         else:
-#                             logger.warn("Max refocus attempts reached. Continuing with current path.")
+#                             logger.warning("Max refocus attempts reached. Continuing with current path.")
 #                 except Exception as e:
 #                     logger.error(f"Error in task relevance check: {str(e)}")
 #                     continue

@@ -97,7 +97,7 @@ async def login(request: TokenRequest):
     # Implement your authentication logic here
     # For demonstration, we're using a dummy check
     if request.username != "testuser" or request.password != "testpassword":
-        logger.warn(f"Failed login attempt for user: {request.username}")
+        logger.warning(f"Failed login attempt for user: {request.username}")
         raise HTTPException(status_code=400, detail="Incorrect username or password")
     access_token = create_access_token(data={"sub": request.username})
     logger.info(f"Successful login for user: {request.username}")

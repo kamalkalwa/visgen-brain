@@ -71,7 +71,7 @@ class ToolRegistry:
             logger.debug(f"tool enum: {tool_enum}")
             tool_info = self.tools.get(tool_enum.name)
             if not tool_info:
-                logger.warn(f"Tool {tool_name} not found.")
+                logger.warning(f"Tool {tool_name} not found.")
                 return None
 
             logger.debug(f"Tool info: {tool_info}")
@@ -96,7 +96,7 @@ class ToolRegistry:
             tool_enum = ToolsMapping[tool_name.lower()]
             tool_info = self.tools.get(tool_enum.name)
             if not tool_info:
-                logger.warn(f"Tool {tool_name} not found.")
+                logger.warning(f"Tool {tool_name} not found.")
                 return None
             tool_file = f"./tools/{tool_name}.py"  # Adjust the path as necessary
             try:
@@ -259,21 +259,23 @@ class ActionTransformer:
                     ```python
                     {tool_code}
                     ```
+
                     Available methods for {tool_name}:
                     {', '.join(supported_actions)}
 
                     Return a JSON array of micro actions. Each object must have 4 keys: 
                     - tool: The name of the tool to use.
                     - action: The name of the method to call.
-                    - description: A description of the action.
-                    - parameters: The parameters to pass to the method.
+                    - description: A detailed description of the action, including the context, purpose, and specific details.
+                    - parameters: The parameters to pass to the method, with descriptive values.
+
                     The following structure:
                     {{
                         "tool": "{tool_name}",
                         "action": "<method_name>",
-                        "description": "<description of the action>",
+                        "description": "<detailed description of the action, including context, purpose, and specific details>",
                         "parameters": {{
-                            "<param_name>": "<param_value>"
+                            "<param_name>": "<descriptive_param_value>"
                         }}
                     }}
 
@@ -284,7 +286,13 @@ class ActionTransformer:
                     4. Include only necessary parameters for each action.
                     5. Generate 2 to 5 atomic actions.
                     6. Ensure all actions are relevant to the complex action and use only the provided tool code.
-                    7. Do not include any explanations, comments, or additional text in the response.
+                    7. The description must be detailed and include:
+                    - The specific context of the action
+                    - The purpose or goal of the action
+                    - Any relevant details from the complex action
+                    - Specific information that might be reflected in the parameters
+                    8. Parameters should have descriptive values that provide context even when viewed independently.
+                    9. Do not include any explanations, comments, or additional text in the response.
 
                     Example of a valid response for {tool_name}:
                     
@@ -295,8 +303,8 @@ class ActionTransformer:
                             "action": "{supported_actions[0]}",
                             "description": "description of the action",
                             "parameters": {{
-                            "param1": "value1",
-                            "param2": "value2"
+                                "param1": "value1",
+                                "param2": "value2"
                             }}
                         }},
                         {{
@@ -304,8 +312,8 @@ class ActionTransformer:
                             "action": "{supported_actions[0]}",
                             "description": "description of the action",
                             "parameters": {{
-                            "param3": "value3",
-                            "param4": "value4"
+                                "param3": "value3",
+                                "param4": "value4"
                             }}
                         }}
                     ]
@@ -332,6 +340,7 @@ class ActionTransformer:
                         return {"error": f"Error generating micro actions - {str(e)}"}
                     
                     micro_actions_response = response
+                    
                     logger.debug(f"Raw micro actions response: {micro_actions_response}")
                 except Exception as e:
                     logger.error(f"Error generating micro actions: {str(e)}")
@@ -346,19 +355,20 @@ class ActionTransformer:
 
                     Available methods for {tool_name}:
                     {', '.join(supported_actions)}
-                    
+
                     Return a JSON array of micro actions. Each object must have 4 keys: 
                     - tool: The name of the tool to use.
                     - action: The name of the method to call.
-                    - description: A description of the action.
-                    - parameters: The parameters to pass to the method.
+                    - description: A detailed description of the action, including the context, purpose, and specific details.
+                    - parameters: The parameters to pass to the method, with descriptive values.
+
                     The following structure:
                     {{
                         "tool": "{tool_name}",
                         "action": "<method_name>",
-                        "description": "<description of the action>",
+                        "description": "<detailed description of the action, including context, purpose, and specific details>",
                         "parameters": {{
-                            "<param_name>": "<param_value>"
+                            "<param_name>": "<descriptive_param_value>"
                         }}
                     }}
 
@@ -369,7 +379,13 @@ class ActionTransformer:
                     4. Include only necessary parameters for each action.
                     5. Generate 2 to 5 atomic actions.
                     6. Ensure all actions are relevant to the complex action and use only the provided tool code.
-                    7. Do not include any explanations, comments, or additional text in the response.
+                    7. The description must be detailed and include:
+                    - The specific context of the action
+                    - The purpose or goal of the action
+                    - Any relevant details from the complex action
+                    - Specific information that might be reflected in the parameters
+                    8. Parameters should have descriptive values that provide context even when viewed independently.
+                    9. Do not include any explanations, comments, or additional text in the response.
 
                     Example of a valid response for {tool_name}:
                     
@@ -566,8 +582,9 @@ class CodeExecutor:
                 #     atomic_action.parameters = updated_micro_action
 
                 #log true/false if the result has a screenshot
-                logger.debug(f"Result has screenshot: {result.get('screenshot') is not None}")
+                logger.debug(f"Result has screenshot: {result}")
                 results.append(result)
+            # complex_action.atomic_actions.clear()
         except Exception as e:
             logger.error(f"Error executing complex action: {str(e)}")
         return results

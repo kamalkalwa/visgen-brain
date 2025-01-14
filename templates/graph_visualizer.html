@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeuronGraph Visualizer</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body, html { 
+            width: 100%; 
+            height: 100%; 
+            margin: 0; 
+            padding: 0; 
+            font-family: Arial, sans-serif;
+        }
+        #graph { 
+            width: 100%; 
+            height: 100vh; 
+            background-color: #f0f0f0;
+        }
+        .node text {
+            font-size: 12px;
+            fill: #333;
+            pointer-events: none;
+        }
+        .link {
+            stroke: #999;
+            stroke-opacity: 0.6;
+            fill: none;
+        }
+        /* Add this new style for arrowheads */
+        .arrowhead {
+            fill: #999;
+        }
+        .arrow {
+            fill: #999;
+        }
+    </style>
+</head>
+<body>
+    <div id="graph"></div>
+    <script>
+        console.log("Script started");
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        console.log(`SVG dimensions: ${width}x${height}`);
+        const baseNodeRadius = 20;
+
+        const svg = d3.select("#graph")
+            .append("svg")
+            .attr("width", width)
+            .attr("height", height)
+            .call(d3.zoom().on("zoom", zoomed))
+            .append("g");
+
+        // Add arrow definition for directed edges
+        svg.append("defs").selectAll("marker")
+            .data(["end"])
+            .enter().append("marker")
+            .attr("id", String)
+            .attr("viewBox", "0 -5 10 10")
+            .attr("refX", 15)
+            .attr("refY", 0)
+            .attr("markerWidth", 6)
+            .attr("markerHeight", 6)
+            .attr("orient", "auto")
+            .append("path")
+            // .attr("d", "M0,-5L10,0L0,5")
+            .attr("d", "M0,0L10,0")
+            .attr("class", "arrowhead");
+
+        console.log("SVG and arrow definition created");
+
+        const simulation = d3.forceSimulation()
+            .force("link", d3.forceLink().id(d => d.id).distance(100))
+            .force("charge", d3.forceManyBody().strength(-300))
+            .force("center", d3.forceCenter(width / 2, height / 2))
+            .force("collide", d3.forceCollide().radius(d => getNodeRadius(d) + 10))
+            .alphaDecay(0.01);
+        console.log("Simulation created");
+
+        let link = svg.append("g").attr("class", "links").selectAll("path");
+        let node = svg.append("g").attr("class", "nodes").selectAll("g");
+
+        function connectWebSocket() {
+            const ws = new WebSocket("ws://localhost:8765");
+            console.log("WebSocket connection attempt started");
+
+            ws.onopen = function(event) {
+                console.log("WebSocket connection established successfully");
+            };
+
+            ws.onmessage = function(event) {
+                console.log("Received message:", event.data);
+                const data = JSON.parse(event.data);
+                updateGraph(data);
+            };
+
+            ws.onclose = function(event) {
+                console.log("WebSocket connection closed:", event);
+                setTimeout(connectWebSocket, 5000);
+            };
+
+            ws.onerror = function(event) {
+                console.error("WebSocket error observed:", event);
+                ws.close();
+            };
+
+            return ws;
+        }
+
+        let ws = connectWebSocket();
+
+        function updateGraph(data) {
+            console.log("updateGraph called with data:", data);
+
+            // Initialize node positions in a circular layout
+            const radius = Math.min(width, height) / 3;
+            data.nodes.forEach((node, i) => {
+                const angle = (i / data.nodes.length) * 2 * Math.PI;
+                node.x = width / 2 + radius * Math.cos(angle);
+                node.y = height / 2 + radius * Math.sin(angle);
+            });
+            console.log("Node positions initialized:", data.nodes);
+
+            // Update links
+            link = link.data(data.edges, d => `${d.source}-${d.target}`);
+            link.exit().remove();
+            const linkEnter = link.enter().append("g")
+                .attr("class", "link-group");
+            linkEnter.append("path")
+                .attr("class", "link")
+                .attr("stroke-width", 2);
+            linkEnter.append("polygon")
+                .attr("class", "arrow")
+                .attr("points", "-5,-5 0,0 -5,5")
+                .attr("fill", "#999");
+            link = linkEnter.merge(link);
+
+            // Update nodes
+            node = node.data(data.nodes, d => d.id);
+            node.exit().remove();
+            
+            const nodeEnter = node.enter().append("g")
+                .attr("class", "node")
+                .call(drag(simulation));
+
+            nodeEnter.append("circle")
+                .attr("stroke", "#fff")
+                .attr("stroke-width", 2);
+
+            nodeEnter.append("text")
+                .attr("dy", d => getNodeRadius(d) + 15)
+                .attr("text-anchor", "middle")
+                .text(d => d.id + ": " + d.description);
+
+            node = nodeEnter.merge(node);
+
+            node.select("circle")
+                .attr("r", d => getNodeRadius(d))
+                .attr("fill", d => getColorForState(d.state));
+
+            node.select("title").remove();
+            node.append("title")
+                .text(d => `${d.id}: ${d.description}`);
+            console.log("Nodes updated");
+
+            // Update simulation
+            simulation.nodes(data.nodes);
+            simulation.force("link").links(data.edges);
+            
+            simulation.alpha(1).restart();
+            console.log("Simulation restarted");
+        }
+
+        function ticked() {
+            link.each(function(d) {
+                const linkData = linkArc(d);
+                const linkElement = d3.select(this);
+                linkElement.select("path")
+                    .attr("d", linkData.path);
+                linkElement.select("polygon")
+                    .attr("transform", `translate(${linkData.midX},${linkData.midY}) rotate(${getRotationAngle(d)})`);
+            });
+            node.attr("transform", d => `translate(${d.x},${d.y})`);
+        }
+
+        function getRotationAngle(d) {
+            const dx = d.target.x - d.source.x;
+            const dy = d.target.y - d.source.y;
+            return Math.atan2(dy, dx) * 180 / Math.PI;
+        }
+
+        simulation.on("tick", ticked);
+        console.log("Tick function set");
+
+        function linkArc(d) {
+            const dx = d.target.x - d.source.x;
+            const dy = d.target.y - d.source.y;
+            const dr = Math.sqrt(dx * dx + dy * dy);
+            const midX = (d.source.x + d.target.x) / 2;
+            const midY = (d.source.y + d.target.y) / 2;
+            return {
+                // path: `M${d.source.x},${d.source.y}A${dr},${dr} 0 0,1 ${d.target.x},${d.target.y}`, // curved line
+                path: `M${d.source.x},${d.source.y}L${d.target.x},${d.target.y}`, // straight line
+                midX: midX,
+                midY: midY
+            };
+        }
+
+        function getNodeRadius(d) {
+            return baseNodeRadius + Math.min(d.id.length + d.description.length, 20);
+        }
+
+        function zoomed(event) {
+            svg.attr("transform", event.transform);
+        }
+
+        function getColorForState(state) {
+            switch (state) {
+                case "PENDING": return "#ffd700";
+                case "IN_PROGRESS": return "#4169e1";
+                case "COMPLETED": return "#32cd32";
+                case "FAILED": return "#dc143c";
+                default: return "#808080";
+            }
+        }
+
+        function drag(simulation) {
+            function dragstarted(event) {
+                if (!event.active) simulation.alphaTarget(0.3).restart();
+                event.subject.fx = event.subject.x;
+                event.subject.fy = event.subject.y;
+            }
+
+            function dragged(event) {
+                event.subject.fx = event.x;
+                event.subject.fy = event.y;
+            }
+
+            function dragended(event) {
+                if (!event.active) simulation.alphaTarget(0);
+                event.subject.fx = null;
+                event.subject.fy = null;
+            }
+
+            return d3.drag()
+                .on("start", dragstarted)
+                .on("drag", dragged)
+                .on("end", dragended);
+        }
+
+        document.addEventListener("visibilitychange", function() {
+            if (!document.hidden && (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING)) {
+                ws = connectWebSocket();
+            }
+        });
+
+        console.log("Script ended");
+    </script>
+</body>
+</html>
+<!-- <!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeuronGraph Visualizer</title>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <style>
+        body, html { 
+            width: 100%; 
+            height: 100%; 
+            margin: 0; 
+            padding: 0; 
+            font-family: Arial, sans-serif;
+        }
+        #graph { 
+            width: 100%; 
+            height: 100vh; 
+            background-color: #f0f0f0;
+        }
+        .node text {
+            font-size: 12px;
+            fill: #333;
+            pointer-events: none;
+        }
+        .link {
+            stroke: #999;
+            stroke-opacity: 0.6;
+        }
+    </style>
+</head>
+<body>
+    <div id="graph"></div>
+    <script>
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        const nodeRadius = 20;
+
+        const svg = d3.select("#graph")
+            .append("svg")
+            .attr("width", width)
+            .attr("height", height);
+
+        const simulation = d3.forceSimulation()
+            .force("link", d3.forceLink().id(d => d.id).distance(150))
+            .force("charge", d3.forceManyBody().strength(-500))
+            .force("center", d3.forceCenter(width / 2, height / 2))
+            .alphaDecay(0.05);  // Slower decay for smoother transitions
+
+        let link = svg.append("g").attr("class", "links").selectAll("line");
+        let node = svg.append("g").attr("class", "nodes").selectAll("g");
+
+        function connectWebSocket() {
+            const ws = new WebSocket("ws://localhost:8765");
+            console.log("WebSocket connection attempt started");
+
+            ws.onopen = function(event) {
+                console.log("WebSocket connection established successfully");
+                // clearTimeout(ws.reconnectTimeout);
+            };
+
+            ws.onmessage = function(event) {
+                console.log("Received message:", event.data);
+                const data = JSON.parse(event.data);
+                updateGraph(data);
+            };
+
+            ws.onclose = function(event) {
+                console.log("WebSocket connection closed:", event);
+                setTimeout(connectWebSocket, 5000);  // Try to reconnect after 5 seconds
+            };
+
+            ws.onerror = function(event) {
+                console.error("WebSocket error observed:", event);
+                ws.close();  // Close the connection on error to trigger reconnection
+            };
+
+            return ws;
+        }
+
+        let ws = connectWebSocket();
+
+        function updateGraph(data) {
+            // Update links
+            link = link.data(data.edges, d => `${d.source}-${d.target}`);
+            link.exit().remove();
+            link = link.enter().append("path")
+                .attr("class", "link")
+                .attr("stroke-width", 2)
+                .merge(link);
+
+            // Update nodes
+            node = node.data(data.nodes, d => d.id);
+            node.exit().remove();
+            
+            const nodeEnter = node.enter().append("g")
+                .attr("class", "node")
+                .call(drag(simulation));
+
+            nodeEnter.append("circle")
+                .attr("r", nodeRadius)
+                .attr("fill", d => getColorForState(d.state))
+                .attr("stroke", "#fff")
+                .attr("stroke-width", 2);
+
+            nodeEnter.append("text")
+                .attr("dy", 30)
+                .attr("text-anchor", "middle")
+                .text(d => d.id + ": " + d.description);
+
+            node = nodeEnter.merge(node);
+
+            node.select("circle")
+                .transition()
+                .duration(500)
+                .attr("fill", d => getColorForState(d.state));
+
+            node.select("title").remove();
+            node.append("title")
+                .text(d => `${d.id}: ${d.description}`);
+
+            // Update simulation
+            simulation.nodes(data.nodes);
+            simulation.force("link").links(data.edges);
+            
+            // Reheat the simulation slightly for smoother transitions
+            simulation.alpha(0.3).restart();
+        }
+
+        function ticked() {
+            link
+                .attr("x1", d => d.source.x)
+                .attr("y1", d => d.source.y)
+                .attr("x2", d => d.target.x)
+                .attr("y2", d => d.target.y);
+
+            node
+                .attr("transform", d => `translate(${d.x},${d.y})`);
+        }
+
+        simulation.on("tick", ticked);
+
+        function getColorForState(state) {
+            switch (state) {
+                case "PENDING": return "#ffd700";
+                case "IN_PROGRESS": return "#4169e1";
+                case "COMPLETED": return "#32cd32";
+                case "FAILED": return "#dc143c";
+                default: return "#808080";
+            }
+        }
+
+        function drag(simulation) {
+            function dragstarted(event) {
+                if (!event.active) simulation.alphaTarget(0.3).restart();
+                event.subject.fx = event.subject.x;
+                event.subject.fy = event.subject.y;
+            }
+
+            function dragged(event) {
+                event.subject.fx = event.x;
+                event.subject.fy = event.y;
+            }
+
+            function dragended(event) {
+                if (!event.active) simulation.alphaTarget(0);
+                event.subject.fx = null;
+                event.subject.fy = null;
+            }
+
+            return d3.drag()
+                .on("start", dragstarted)
+                .on("drag", dragged)
+                .on("end", dragended);
+        }
+
+        // Attempt to reconnect when the page becomes visible again
+        document.addEventListener("visibilitychange", function() {
+            if (!document.hidden && (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING)) {
+                ws = connectWebSocket();
+            }
+        });
+    </script>
+</body>
+</html> -->
+
+
+

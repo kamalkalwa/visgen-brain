@@ -300,19 +300,19 @@ class ModuleOrchestrator:
                     self.logger.error(f"Error during {module_name} processing: {e}")
                     raise
 
-            # Process perception and memory
-            logger.info(f"Processing perception...")
-            await process_module("perception", "process_textual_input", f"you are the perception layer. {task_input.description}")
-            logger.info(f"Processing memory...")
-            await process_module("memory", "store_memory", f"you are the memory layer. {task_input.description}")
+            # # Process perception and memory
+            # logger.info(f"Processing perception...")
+            # await process_module("perception", "process_textual_input", f"you are the perception layer. {task_input.description}")
+            # logger.info(f"Processing memory...")
+            # await process_module("memory", "store_memory", f"you are the memory layer. {task_input.description}")
 
-            # Reasoning
-            logger.info(f"Processing reasoning...")
-            await process_module("reasoning", "task_processing", f"You are the reasoning layer. Process the task. {task_input.description}")
+            # # Reasoning
+            # logger.info(f"Processing reasoning...")
+            # await process_module("reasoning", "task_processing", f"You are the reasoning layer. Process the task. {task_input.description}")
 
             # Planning
             logger.info(f"Processing planning...")
-            planning_result = await process_module("planning", "create_plan", f"You are the planning layer. Create a plan for the task. {task_input.description}")
+            planning_result = await process_module("planning", "create_plan", f"{task_input.description}")
 
             # Execute the plan
             logger.info(f"Processing execution... {planning_result.print_graph()}")

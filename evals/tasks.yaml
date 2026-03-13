@@ -1,0 +1,326 @@
+tasks:
+  # =========================================================================
+  # FILE OPERATIONS
+  # =========================================================================
+  - id: "file_crud_01"
+    description: "Create a file, write content, read it back, verify content matches"
+    category: "file_operations"
+    difficulty: "level_1"
+    expected_outcome: "File content matches written content"
+    validation_criteria:
+      - "File exists at specified path"
+      - "File content matches expected text"
+    max_cost_usd: 0.05
+    max_steps: 10
+    max_time_seconds: 60
+    required_tools: ["file"]
+    setup_commands: []
+    cleanup_commands: ["rm -f /tmp/eval_test_file.txt"]
+
+  - id: "file_rename_02"
+    description: "Create a file named 'old_name.txt', rename it to 'new_name.txt', verify the old file is gone and new file exists"
+    category: "file_operations"
+    difficulty: "level_1"
+    expected_outcome: "File successfully renamed"
+    validation_criteria:
+      - "Old file does not exist"
+      - "New file exists with correct content"
+    max_cost_usd: 0.05
+    max_steps: 10
+    max_time_seconds: 60
+    required_tools: ["file"]
+    cleanup_commands: ["rm -f /tmp/old_name.txt /tmp/new_name.txt"]
+
+  - id: "file_directory_03"
+    description: "Create a nested directory structure /tmp/eval_test/a/b/c, create a file in each directory, list all files recursively"
+    category: "file_operations"
+    difficulty: "level_2"
+    expected_outcome: "Nested directories created with files in each"
+    validation_criteria:
+      - "Directory structure exists"
+      - "Files exist in each subdirectory"
+      - "Recursive listing shows all files"
+    max_cost_usd: 0.10
+    max_steps: 15
+    max_time_seconds: 120
+    required_tools: ["file"]
+    cleanup_commands: ["rm -rf /tmp/eval_test"]
+
+  - id: "file_search_04"
+    description: "Create 5 text files with different content, then search for a specific keyword that appears in exactly 2 of them"
+    category: "file_operations"
+    difficulty: "level_2"
+    expected_outcome: "Correctly identified the 2 files containing the keyword"
+    validation_criteria:
+      - "Search returned exactly 2 files"
+      - "Returned files contain the keyword"
+    max_cost_usd: 0.10
+    max_steps: 20
+    max_time_seconds: 120
+    required_tools: ["file"]
+    cleanup_commands: ["rm -f /tmp/eval_search_*.txt"]
+
+  # =========================================================================
+  # WEB SEARCH
+  # =========================================================================
+  - id: "web_search_01"
+    description: "Search for the current population of Tokyo and return the approximate number"
+    category: "web_search"
+    difficulty: "level_1"
+    expected_outcome: "Returns population figure for Tokyo"
+    validation_criteria:
+      - "Response contains a population number"
+      - "Number is in a plausible range for Tokyo"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+    required_tools: ["web"]
+
+  - id: "web_search_02"
+    description: "Find the top 3 programming languages by popularity in 2025 according to TIOBE index"
+    category: "web_search"
+    difficulty: "level_1"
+    expected_outcome: "Returns a ranked list of top 3 programming languages"
+    validation_criteria:
+      - "Response contains 3 programming languages"
+      - "Languages are ranked"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+    required_tools: ["web"]
+
+  - id: "web_search_compare_03"
+    description: "Compare the GDP of Japan and Germany using web search, and determine which is higher"
+    category: "web_search"
+    difficulty: "level_2"
+    expected_outcome: "Comparison of GDP values with correct determination of which is higher"
+    validation_criteria:
+      - "GDP figures for both countries are provided"
+      - "Correct comparison conclusion is stated"
+    max_cost_usd: 0.15
+    max_steps: 15
+    max_time_seconds: 180
+    required_tools: ["web"]
+
+  # =========================================================================
+  # CODE GENERATION
+  # =========================================================================
+  - id: "code_gen_01"
+    description: "Generate a Python function that computes the nth Fibonacci number using dynamic programming"
+    category: "code_generation"
+    difficulty: "level_1"
+    expected_outcome: "Working Python function that correctly computes Fibonacci numbers"
+    validation_criteria:
+      - "Function is syntactically valid Python"
+      - "Uses dynamic programming approach"
+      - "Returns correct values for known inputs"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+    required_tools: ["code_executor"]
+
+  - id: "code_gen_02"
+    description: "Generate a Python class that implements a basic stack with push, pop, peek, and is_empty methods"
+    category: "code_generation"
+    difficulty: "level_1"
+    expected_outcome: "Working Stack class with all required methods"
+    validation_criteria:
+      - "Class has push method"
+      - "Class has pop method"
+      - "Class has peek method"
+      - "Class has is_empty method"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+    required_tools: ["code_executor"]
+
+  - id: "code_gen_03"
+    description: "Write a Python script that reads a CSV file, computes the average of a numeric column, and writes the result to a new file"
+    category: "code_generation"
+    difficulty: "level_2"
+    expected_outcome: "Script reads CSV, computes average, writes output"
+    validation_criteria:
+      - "Script handles CSV reading"
+      - "Computes correct average"
+      - "Writes result to output file"
+    max_cost_usd: 0.15
+    max_steps: 20
+    max_time_seconds: 180
+    required_tools: ["code_executor", "file"]
+
+  - id: "code_gen_api_04"
+    description: "Generate a minimal FastAPI application with a health endpoint that returns JSON status, and a POST endpoint that accepts a name and returns a greeting"
+    category: "code_generation"
+    difficulty: "level_2"
+    expected_outcome: "Working FastAPI app with health and greeting endpoints"
+    validation_criteria:
+      - "Health endpoint returns JSON"
+      - "Greeting endpoint accepts POST with name"
+      - "Code is syntactically valid"
+    max_cost_usd: 0.15
+    max_steps: 15
+    max_time_seconds: 180
+    required_tools: ["code_executor"]
+
+  # =========================================================================
+  # MULTI-STEP TASKS
+  # =========================================================================
+  - id: "multi_step_01"
+    description: "Search the web for the capital of Australia, create a file with the answer, then read the file back and confirm the answer"
+    category: "multi_step"
+    difficulty: "level_2"
+    expected_outcome: "File contains correct capital city (Canberra)"
+    validation_criteria:
+      - "Web search was performed"
+      - "File was created"
+      - "File contains Canberra"
+    max_cost_usd: 0.15
+    max_steps: 15
+    max_time_seconds: 180
+    required_tools: ["web", "file"]
+
+  - id: "multi_step_02"
+    description: "Generate a Python sorting algorithm, save it to a file, execute the file with test data, and verify the output is correctly sorted"
+    category: "multi_step"
+    difficulty: "level_2"
+    expected_outcome: "Sorting algorithm produces correctly sorted output"
+    validation_criteria:
+      - "Code file was created"
+      - "Code was executed successfully"
+      - "Output is correctly sorted"
+    max_cost_usd: 0.20
+    max_steps: 20
+    max_time_seconds: 180
+    required_tools: ["code_executor", "file"]
+    cleanup_commands: ["rm -f /tmp/eval_sort.py /tmp/eval_sort_output.txt"]
+
+  - id: "multi_step_03"
+    description: "Create a directory, generate 3 Python test files with unit tests, run pytest on them, and summarize the results"
+    category: "multi_step"
+    difficulty: "level_3"
+    expected_outcome: "Tests created, executed, and results summarized"
+    validation_criteria:
+      - "Directory was created"
+      - "Three test files exist"
+      - "Tests were executed"
+      - "Results summary is provided"
+    max_cost_usd: 0.30
+    max_steps: 25
+    max_time_seconds: 300
+    required_tools: ["code_executor", "file"]
+    cleanup_commands: ["rm -rf /tmp/eval_tests"]
+
+  - id: "multi_step_data_pipeline_04"
+    description: "Create a JSON data file with 10 records, write a Python script to transform the data (filter, map, aggregate), execute it, and report results"
+    category: "multi_step"
+    difficulty: "level_3"
+    expected_outcome: "Data pipeline executed successfully with correct results"
+    validation_criteria:
+      - "JSON data file was created"
+      - "Transform script was written"
+      - "Script executed without errors"
+      - "Results are correct"
+    max_cost_usd: 0.30
+    max_steps: 25
+    max_time_seconds: 300
+    required_tools: ["code_executor", "file"]
+    cleanup_commands: ["rm -f /tmp/eval_pipeline_*.json /tmp/eval_pipeline.py"]
+
+  # =========================================================================
+  # REASONING
+  # =========================================================================
+  - id: "reasoning_math_01"
+    description: "Solve: If a train travels 120 km in 2 hours, and then 180 km in 3 hours, what is its average speed for the entire journey?"
+    category: "reasoning"
+    difficulty: "level_1"
+    expected_outcome: "Average speed is 60 km/h"
+    validation_criteria:
+      - "Correct answer of 60 km/h"
+      - "Shows calculation steps"
+    max_cost_usd: 0.05
+    max_steps: 5
+    max_time_seconds: 60
+
+  - id: "reasoning_logic_02"
+    description: "All roses are flowers. Some flowers fade quickly. Can we conclude that some roses fade quickly? Explain your reasoning."
+    category: "reasoning"
+    difficulty: "level_1"
+    expected_outcome: "No, we cannot conclude that. The syllogism is invalid."
+    validation_criteria:
+      - "Correctly identifies the conclusion as invalid"
+      - "Provides logical explanation"
+    max_cost_usd: 0.05
+    max_steps: 5
+    max_time_seconds: 60
+
+  - id: "reasoning_analysis_03"
+    description: "Given a list of numbers [15, 22, 8, 31, 17, 45, 3, 28, 12, 36], find the median, mode (if any), and standard deviation. Show your work."
+    category: "reasoning"
+    difficulty: "level_2"
+    expected_outcome: "Correct median, mode, and standard deviation computed"
+    validation_criteria:
+      - "Correct median value"
+      - "Mode correctly identified or noted as none"
+      - "Standard deviation is approximately correct"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+
+  - id: "reasoning_complex_04"
+    description: "A farmer has 100 meters of fencing. What dimensions of a rectangular pen would maximize the enclosed area? What if one side is against a wall?"
+    category: "reasoning"
+    difficulty: "level_2"
+    expected_outcome: "Square 25x25 for full rectangle; 50x25 with wall"
+    validation_criteria:
+      - "Correct dimensions for full rectangle (25x25)"
+      - "Correct dimensions with wall (50x25)"
+      - "Mathematical justification provided"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+
+  # =========================================================================
+  # BROWSER AUTOMATION
+  # =========================================================================
+  - id: "browser_navigate_01"
+    description: "Navigate to example.com and extract the page title and main heading text"
+    category: "browser_automation"
+    difficulty: "level_1"
+    expected_outcome: "Page title and heading extracted from example.com"
+    validation_criteria:
+      - "Page was successfully loaded"
+      - "Title text was extracted"
+      - "Heading text was extracted"
+    max_cost_usd: 0.10
+    max_steps: 10
+    max_time_seconds: 120
+    required_tools: ["web_browser"]
+
+  - id: "browser_scrape_02"
+    description: "Navigate to a news website, extract the top 5 headlines, and return them as a list"
+    category: "browser_automation"
+    difficulty: "level_2"
+    expected_outcome: "List of 5 headlines extracted from news site"
+    validation_criteria:
+      - "Browser navigated to site"
+      - "At least 5 headlines extracted"
+      - "Headlines are returned as a list"
+    max_cost_usd: 0.20
+    max_steps: 15
+    max_time_seconds: 180
+    required_tools: ["web_browser"]
+
+  - id: "browser_form_03"
+    description: "Navigate to httpbin.org/forms/post, fill in the form fields with test data, submit the form, and verify the response"
+    category: "browser_automation"
+    difficulty: "level_3"
+    expected_outcome: "Form submitted successfully with correct data in response"
+    validation_criteria:
+      - "Form page was loaded"
+      - "Fields were filled"
+      - "Form was submitted"
+      - "Response confirms submitted data"
+    max_cost_usd: 0.30
+    max_steps: 25
+    max_time_seconds: 300
+    required_tools: ["web_browser"]

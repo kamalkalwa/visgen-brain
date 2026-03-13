@@ -1,0 +1,14 @@
+# LLM routing configuration
+# Maps task purposes to specific models for cost/performance optimization
+routing:
+  planning: "gemini-2.0-flash"
+  tool_select: "gemini-2.0-flash"
+  code_gen: "gemini-2.0-flash"
+  summarize: "gemini-2.0-flash"
+  evaluate: "gemini-2.0-flash"
+  extract: "gemini-2.0-flash"
+  reasoning: "gemini-2.0-flash"
+  default: "gemini-2.0-flash"
+
+# Fallback model if purpose not found in routing
+fallback: "gemini-2.0-flash"

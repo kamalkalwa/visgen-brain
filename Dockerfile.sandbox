@@ -1,0 +1,23 @@
+FROM python:3.11-slim
+
+# Create a non-root user for sandboxed execution
+RUN useradd -m -s /bin/bash sandboxuser
+
+# Install Python dependencies used by tools
+RUN pip install --no-cache-dir \
+    playwright \
+    requests \
+    beautifulsoup4 \
+    duckduckgo_search \
+    pydantic \
+    && playwright install chromium --with-deps
+
+# Copy tool source code into the container
+COPY tools/ /app/tools/
+
+WORKDIR /app
+
+# Drop privileges
+USER sandboxuser
+
+ENTRYPOINT ["python", "-m"]

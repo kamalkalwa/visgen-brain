@@ -1,3 +1,15 @@
+"""
+DEPRECATED: This module is no longer active.
+Use tools/web_browser.py instead.
+This file is kept temporarily for reference and will be removed in a future cleanup.
+"""
+import warnings
+warnings.warn(
+    "This web browser implementation is deprecated. Use the active implementation in tools/web_browser.py instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
 import os
 from getpass import getpass
 import asyncio
@@ -202,7 +214,7 @@ async def mark_page(page):
                 break
             except Exception:
                 # May be loading...
-                asyncio.sleep(3)
+                await asyncio.sleep(3)
         screenshot = await page.screenshot()
         # Ensure the bboxes don't follow us around
         await page.evaluate("unmarkPage()")

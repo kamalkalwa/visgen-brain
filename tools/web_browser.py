@@ -874,16 +874,25 @@ class WebBrowser:
                 raise
 
     async def cleanup(self):
-        if self.page:
-            await self.page.close()
-        if self.context:
-            await self.context.close()
-        if self.browser:
-            await self.browser.close()
-        if self.playwright:
-            await self.playwright.stop()
+        try:
+            if hasattr(self, 'page') and self.page:
+                await self.page.close()
+            if hasattr(self, 'context') and self.context:
+                await self.context.close()
+            if hasattr(self, 'browser') and self.browser:
+                await self.browser.close()
+            if hasattr(self, 'playwright') and self.playwright:
+                await self.playwright.stop()
+        except Exception as cleanup_error:
+            logger.warning(f"Error during browser cleanup: {cleanup_error}")
 
+    async def __aenter__(self):
+        await self.initialize()
+        return self
 
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.cleanup()
+        return False
 
     async def call_agent(self, initial_state: dict, max_steps: int = 50):
         logger.info(f"Calling agent with initial_state: {initial_state}")
@@ -1041,9 +1050,17 @@ class WebBrowser:
             logger.error(f"Error in execute: {str(e)}")
             raise RuntimeError(f"Error in execute: {str(e)}")
         finally:
-            # Optionally, you can close the browser here if you want to clean up after execution
-            # await self.browser.close()
-            pass  # Keep the browser open for further use
+            try:
+                if hasattr(self, 'page') and self.page:
+                    await self.page.close()
+                if hasattr(self, 'context') and self.context:
+                    await self.context.close()
+                if hasattr(self, 'browser') and self.browser:
+                    await self.browser.close()
+                if hasattr(self, 'playwright') and self.playwright:
+                    await self.playwright.stop()
+            except Exception as cleanup_error:
+                logger.warning(f"Error during browser cleanup: {cleanup_error}")
 
 # Usage example
 async def main():

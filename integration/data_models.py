@@ -107,7 +107,6 @@ class InterModuleMessage(BaseModel):
     parameters: Optional[Dict[str, Any]] = Field(default_factory=dict)
     context: Optional[Dict[str, Any]] = Field(default_factory=dict)
     metadata: Optional[Dict[str, Any]] = Field(default_factory=dict)
-    supported_types: Optional[str] = None
     task_type: Optional[str] = None
     actions: Optional[List[Dict[str, Any]]] = None
     

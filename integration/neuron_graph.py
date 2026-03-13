@@ -22,7 +22,7 @@ class NeuronNodeState(Enum):
     FAILED = "FAILED"
 
 class NeuronGraph:
-    def __init__(self, graph_ws_server: GraphWebSocketServer):
+    def __init__(self, graph_ws_server: GraphWebSocketServer, max_concurrency: int = 6):
         logger.info("Initializing NeuronGraph")
         # self.root = None
         self.nodes: Dict[str, NeuronNode] = {}
@@ -38,6 +38,8 @@ class NeuronGraph:
         self.task_id_counter = 0
         self.graph_ws_server = graph_ws_server
         self._queue_index = defaultdict(int)
+        self.max_concurrency = max_concurrency if max_concurrency else 6
+        self.semaphore = asyncio.Semaphore(self.max_concurrency)
 
     async def send_graph_update(self):
         logger.info(f"Sending graph update nodes: {self.nodes} edges: {self.node_edges} node_levels: {self.node_levels} node_in_degree: {self.node_in_degree} node_queues: {self.node_queues}")
@@ -768,6 +770,99 @@ class NeuronGraph:
         except Exception as e:
             logger.error(f"Error updating in-degree and levels for dependent nodes: {str(e)}")
             raise
+
+    def get_ready_nodes(self) -> List[str]:
+        """Get all nodes that have no unmet dependencies and are ready to execute."""
+        ready = []
+        for node_id, node in self.nodes.items():
+            if (node.state == NeuronNodeState.PENDING and
+                self.node_in_degree.get(node_id, 0) == 0):
+                ready.append(node_id)
+        return ready
+
+    async def execute_ready_nodes(self) -> List[Dict[str, Any]]:
+        """Execute all nodes with in_degree == 0 concurrently using asyncio.gather."""
+        ready_nodes = self.get_ready_nodes()
+
+        if not ready_nodes:
+            return []
+
+        logger.info(f"Executing {len(ready_nodes)} nodes in parallel: {ready_nodes}")
+
+        async def execute_with_semaphore(node_id: str) -> Dict[str, Any]:
+            """Execute a single node with concurrency limiting."""
+            async with self.semaphore:
+                try:
+                    await self.execute_node(node_id)
+
+                    return {"node_id": node_id, "status": "completed"}
+                except Exception as e:
+                    logger.error(f"Node {node_id} failed: {e}")
+                    return {"node_id": node_id, "status": "failed", "error": str(e)}
+
+        results = await asyncio.gather(
+            *[execute_with_semaphore(nid) for nid in ready_nodes],
+            return_exceptions=True
+        )
+
+        await self.send_graph_update()
+        return results
+
+    async def execute_graph(self) -> Dict[str, Any]:
+        """Execute the entire graph with parallel independent nodes.
+
+        Nodes at the same dependency level run concurrently.
+        Nodes with dependencies wait until all prerequisites complete.
+        """
+        logger.info(f"Starting graph execution with {len(self.nodes)} nodes, max_concurrency={self.max_concurrency}")
+
+        iteration = 0
+        total_completed = 0
+        total_failed = 0
+
+        while True:
+            ready = self.get_ready_nodes()
+            if not ready:
+                # Check if we're done or deadlocked
+                pending = [n for n in self.nodes.values()
+                          if n.state == NeuronNodeState.PENDING]
+                if not pending:
+                    break  # All done
+                else:
+                    logger.error(f"Deadlock detected: {len(pending)} nodes pending but none ready")
+                    break
+
+            iteration += 1
+            logger.info(f"Iteration {iteration}: executing {len(ready)} ready nodes")
+
+            results = await self.execute_ready_nodes()
+
+            for r in results:
+                if isinstance(r, Exception):
+                    total_failed += 1
+                elif isinstance(r, dict):
+                    if r.get("status") == "completed":
+                        total_completed += 1
+                    else:
+                        total_failed += 1
+
+            await self.send_graph_update()
+
+        summary = {
+            "total_nodes": len(self.nodes),
+            "completed": total_completed,
+            "failed": total_failed,
+            "iterations": iteration,
+        }
+        logger.info(f"Graph execution complete: {summary}")
+        return summary
+
+    def has_pending_nodes(self) -> bool:
+        """Check if any nodes are still pending execution."""
+        return any(
+            n.state == NeuronNodeState.PENDING
+            for n in self.nodes.values()
+        )
 
     async def run(self):
         try:

@@ -1,4 +1,5 @@
 import asyncio
+import os
 from typing import Dict, Any, List, Optional, Callable
 from enum import Enum
 from pydantic import BaseModel, ValidationError
@@ -530,9 +531,39 @@ class CodeExecutor:
     def __init__(self, tool_registry: ToolRegistry):
         self.tool_registry = tool_registry
 
+    def _validate_tool_params(self, tool_name: str, params: dict) -> dict:
+        """Validate and sanitize tool parameters before execution."""
+        if not params:
+            return params
+
+        validated = dict(params)  # Copy
+
+        # Block dangerous parameter patterns
+        dangerous_keys = ["__import__", "eval", "exec", "os.system", "subprocess"]
+        for key, value in params.items():
+            if isinstance(value, str):
+                for dangerous in dangerous_keys:
+                    if dangerous in value.lower():
+                        raise ValueError(f"Potentially dangerous parameter value detected in '{key}'")
+
+        # Validate file paths if present
+        path_keys = ["path", "file_path", "source", "destination", "src", "dst", "directory"]
+        for key in path_keys:
+            if key in validated and isinstance(validated[key], str):
+                resolved = os.path.realpath(os.path.expanduser(validated[key]))
+                workspace = os.path.realpath(os.environ.get("WORKSPACE_DIR", os.path.expanduser("~/workspace")))
+                if not resolved.startswith(workspace):
+                    raise ValueError(f"Path '{validated[key]}' resolves outside workspace")
+
+        return validated
+
     async def execute_atomic_action(self, action: AtomicAction) -> Any:
         logger.info(f"Executing atomic action: {action}")
         try:
+            # Validate parameters before execution
+            if action.parameters:
+                action.parameters = self._validate_tool_params(action.tool, action.parameters)
+
             logger.debug(f"Getting tool method: {action.tool}, {action.action}")
             tool_method = self.tool_registry.get_tool_method(action.tool, action.action)
             if not tool_method:

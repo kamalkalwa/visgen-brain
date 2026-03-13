@@ -641,7 +641,7 @@ class NeuronGraph:
             logger.error(f"Error cleaning up node data for node {node_id}: {str(e)}")
             raise
 
-    async def _update_dependent_levels(self, dependent_nodes: list[str]):
+    async def _update_dependent_levels(self, dependent_nodes: List[str]):
         """Update levels of all dependent nodes."""
         for dependent_id in dependent_nodes:
             if dependent_id in self.nodes:
@@ -757,8 +757,8 @@ class NeuronGraph:
     async def _update_dependent_nodes(self, parent_node_id: str):
         """Update in-degree and levels for dependent nodes."""
         try:
-            logger.debug(f"Updating in-degree and levels for dependent nodes: {dependent_nodes}")
             dependent_nodes = self.node_edges[parent_node_id]
+            logger.debug(f"Updating in-degree and levels for dependent nodes: {dependent_nodes}")
             for dependent_node in dependent_nodes:
                 if dependent_node in self.node_in_degree:
                     self.node_in_degree[dependent_node] -= 1

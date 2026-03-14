@@ -2,9 +2,10 @@
 
 import json
 import pytest
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
-from src.llm.base import BaseLLM, LLMResponse, LLMPurpose
+from src.llm.base import BaseLLM, LLMResponse
+from src.llm.factory import LLMPurpose
 from src.resilience.circuit_breaker import CircuitBreaker
 from src.resilience.budget import ExecutionBudget
 from src.resilience.loop_detector import LoopDetector
@@ -20,8 +21,8 @@ from src.observability.metrics import MetricsCollector
 class MockLLM(BaseLLM):
     """Mock LLM for testing. Returns pre-configured responses in sequence."""
 
-    def __init__(self, responses: Optional[List[str]] = None, purpose: Optional[LLMPurpose] = None):
-        super().__init__(model_name="mock", purpose=purpose)
+    def __init__(self, responses: Optional[List[str]] = None):
+        super().__init__(model="mock")
         self.responses = iter(responses or ["mock response"])
         self.calls: List[Dict[str, Any]] = []
 
@@ -33,11 +34,17 @@ class MockLLM(BaseLLM):
             model="mock",
             input_tokens=10,
             output_tokens=20,
+            finish_reason="stop",
         )
 
     async def generate_json(self, prompt: str, schema: Optional[Dict] = None, **kwargs) -> Dict[str, Any]:
         response = await self.generate(prompt, **kwargs)
         return json.loads(response.text)
+
+    async def generate_stream(self, prompt: str, **kwargs) -> AsyncIterator[str]:
+        response = await self.generate(prompt, **kwargs)
+        for word in response.text.split():
+            yield word
 
 
 @pytest.fixture
@@ -58,17 +65,17 @@ def mock_llm_json():
 @pytest.fixture
 def circuit_breaker():
     """Provide a CircuitBreaker with low thresholds for testing."""
-    return CircuitBreaker(failure_threshold=3, reset_timeout=0.1, name="test")
+    return CircuitBreaker("test", failure_threshold=3, reset_timeout=0.1)
 
 
 @pytest.fixture
 def execution_budget():
     """Provide an ExecutionBudget with conservative limits."""
     return ExecutionBudget(
-        max_tokens=1000,
-        max_time_seconds=10.0,
-        max_cost_usd=1.0,
-        max_retries=5,
+        max_total_tokens=1000,
+        max_wall_time=10.0,
+        max_cost=1.0,
+        max_total_retries=5,
         max_nodes=10,
     )
 
@@ -76,19 +83,19 @@ def execution_budget():
 @pytest.fixture
 def loop_detector():
     """Provide a LoopDetector with default settings."""
-    return LoopDetector(window_size=20, repeat_threshold=3, cycle_max_length=5)
+    return LoopDetector(window=20, repeat_threshold=3, max_cycle_length=5)
 
 
 @pytest.fixture
 def working_memory():
     """Provide a WorkingMemory with small limits for testing."""
-    return WorkingMemory(max_messages=10, max_tokens_estimate=500)
+    return WorkingMemory(max_context_tokens=500, max_recent_turns=10)
 
 
 @pytest.fixture
 def episodic_store():
     """Provide an EpisodicMemoryStore."""
-    return EpisodicMemoryStore(max_episodes=50)
+    return EpisodicMemoryStore()
 
 
 @pytest.fixture
@@ -99,14 +106,14 @@ def semantic_store():
 
 @pytest.fixture
 def input_guardrail():
-    """Provide an InputGuardrail with all checks enabled."""
-    return InputGuardrail(check_injection=True, check_pii=True)
+    """Provide an InputGuardrail with default settings."""
+    return InputGuardrail(max_input_length=50000)
 
 
 @pytest.fixture
 def output_guardrail():
     """Provide an OutputGuardrail with known tools."""
-    return OutputGuardrail(known_tools={"web_search", "file_read", "code_execute", "calculator"})
+    return OutputGuardrail(valid_tools={"web_search", "file_read", "code_execute", "calculator"})
 
 
 @pytest.fixture

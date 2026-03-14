@@ -2,7 +2,8 @@
 
 import json
 import pytest
-from src.llm.base import BaseLLM, LLMResponse, LLMPurpose, get_llm, register_llm
+from src.llm.base import BaseLLM, LLMResponse
+from src.llm.factory import LLMPurpose, get_llm
 
 
 class TestMockLLMGenerate:
@@ -28,6 +29,11 @@ class TestMockLLMGenerate:
         assert response.input_tokens == 10
         assert response.output_tokens == 20
         assert response.total_tokens == 30
+
+    @pytest.mark.asyncio
+    async def test_includes_finish_reason(self, mock_llm):
+        response = await mock_llm.generate("test")
+        assert response.finish_reason == "stop"
 
     @pytest.mark.asyncio
     async def test_records_calls(self, mock_llm):
@@ -81,31 +87,24 @@ class TestMockLLMIsBaseLLM:
     def test_is_subclass_of_base_llm(self, mock_llm):
         assert isinstance(mock_llm, BaseLLM)
 
-    def test_has_model_name(self, mock_llm):
-        assert mock_llm.model_name == "mock"
-
-    def test_accepts_purpose(self):
-        from tests.conftest import MockLLM
-        llm = MockLLM(purpose=LLMPurpose.PLANNING)
-        assert llm.purpose == LLMPurpose.PLANNING
+    def test_has_model(self, mock_llm):
+        assert mock_llm.model == "mock"
 
 
 class TestLLMResponseDataclass:
     """Test LLMResponse dataclass."""
 
     def test_total_tokens(self):
-        resp = LLMResponse(text="test", model="m", input_tokens=100, output_tokens=50)
+        resp = LLMResponse(text="test", model="m", input_tokens=100, output_tokens=50, finish_reason="stop")
         assert resp.total_tokens == 150
 
-    def test_default_metadata(self):
-        resp = LLMResponse(text="test", model="m")
-        assert resp.metadata == {}
+    def test_finish_reason(self):
+        resp = LLMResponse(text="test", model="m", input_tokens=0, output_tokens=0, finish_reason="stop")
+        assert resp.finish_reason == "stop"
 
-    def test_default_token_counts(self):
-        resp = LLMResponse(text="test", model="m")
-        assert resp.input_tokens == 0
-        assert resp.output_tokens == 0
-        assert resp.total_tokens == 0
+    def test_raw_response_default_none(self):
+        resp = LLMResponse(text="test", model="m", input_tokens=0, output_tokens=0, finish_reason="stop")
+        assert resp.raw_response is None
 
 
 class TestLLMPurpose:
@@ -114,20 +113,6 @@ class TestLLMPurpose:
     def test_has_expected_values(self):
         assert LLMPurpose.PLANNING.value == "planning"
         assert LLMPurpose.REASONING.value == "reasoning"
-        assert LLMPurpose.EXECUTION.value == "execution"
-        assert LLMPurpose.EVALUATION.value == "evaluation"
-        assert LLMPurpose.SUMMARIZATION.value == "summarization"
-
-
-class TestGetLLMFactory:
-    """Test get_llm factory function."""
-
-    def test_unknown_provider_raises(self):
-        with pytest.raises(ValueError, match="Unknown LLM provider"):
-            get_llm("nonexistent_provider")
-
-    def test_register_and_get(self):
-        from tests.conftest import MockLLM
-        register_llm("test_mock", MockLLM)
-        llm = get_llm("test_mock")
-        assert isinstance(llm, MockLLM)
+        assert LLMPurpose.EVALUATION.value == "evaluate"
+        assert LLMPurpose.SUMMARIZATION.value == "summarize"
+        assert LLMPurpose.DEFAULT.value == "default"

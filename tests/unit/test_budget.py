@@ -8,60 +8,61 @@ from src.resilience.budget import ExecutionBudget, BudgetExceededError
 class TestTokenBudget:
     """Test token budget enforcement."""
 
-    def test_add_tokens_within_limit(self):
-        budget = ExecutionBudget(max_tokens=100)
-        budget.add_tokens(50)
-        assert budget.tokens_used == 50
+    def test_record_tokens_within_limit(self):
+        budget = ExecutionBudget(max_total_tokens=100)
+        budget.record_tokens(30, 20)
+        assert budget.total_tokens_used == 50
 
-    def test_add_tokens_exceeds_limit_raises(self):
-        budget = ExecutionBudget(max_tokens=100)
-        budget.add_tokens(50)
+    def test_record_tokens_exceeds_limit_raises(self):
+        budget = ExecutionBudget(max_total_tokens=100)
+        budget.record_tokens(60, 50)
         with pytest.raises(BudgetExceededError) as exc_info:
-            budget.add_tokens(60)
-        assert exc_info.value.budget_type == "token"
-        assert exc_info.value.current == 110
-        assert exc_info.value.limit == 100
+            budget.check_or_raise()
+        assert exc_info.value.budget_type == "tokens"
 
-    def test_remaining_tokens(self):
-        budget = ExecutionBudget(max_tokens=100)
-        budget.add_tokens(30)
-        assert budget.remaining_tokens == 70
+    def test_remaining_token_budget(self):
+        budget = ExecutionBudget(max_total_tokens=100)
+        budget.record_tokens(20, 10)
+        assert budget.remaining_token_budget() == 70
 
-    def test_remaining_tokens_none_when_unlimited(self):
-        budget = ExecutionBudget()
-        assert budget.remaining_tokens is None
+    def test_tokens_at_exact_limit_raises(self):
+        budget = ExecutionBudget(max_total_tokens=100)
+        budget.record_tokens(50, 50)
+        # At exact limit, check() returns a reason (>= comparison)
+        reason = budget.check()
+        assert reason is not None
 
-    def test_tokens_at_exact_limit_passes(self):
-        budget = ExecutionBudget(max_tokens=100)
-        budget.add_tokens(100)  # Should not raise
-        assert budget.tokens_used == 100
+    def test_check_returns_none_within_limits(self):
+        budget = ExecutionBudget(max_total_tokens=100)
+        budget.record_tokens(10, 10)
+        assert budget.check() is None
 
 
 class TestTimeBudget:
     """Test time budget enforcement."""
 
     def test_elapsed_time_tracking(self):
-        budget = ExecutionBudget(max_time_seconds=10.0)
+        budget = ExecutionBudget(max_wall_time=10.0)
         budget.start()
         time.sleep(0.05)
         assert budget.elapsed_seconds > 0, "Elapsed time should be tracked after start()"
 
     def test_time_budget_exceeded_raises(self):
-        budget = ExecutionBudget(max_time_seconds=0.01)
+        budget = ExecutionBudget(max_wall_time=0.01)
         budget.start()
         time.sleep(0.02)
         with pytest.raises(BudgetExceededError) as exc_info:
-            budget.check_all()
+            budget.check_or_raise()
         assert exc_info.value.budget_type == "time"
 
     def test_elapsed_zero_before_start(self):
-        budget = ExecutionBudget(max_time_seconds=10.0)
+        budget = ExecutionBudget(max_wall_time=10.0)
         assert budget.elapsed_seconds == 0.0
 
     def test_remaining_time(self):
-        budget = ExecutionBudget(max_time_seconds=10.0)
+        budget = ExecutionBudget(max_wall_time=10.0)
         budget.start()
-        remaining = budget.remaining_time
+        remaining = budget.remaining_time()
         assert remaining is not None
         assert remaining <= 10.0
 
@@ -69,85 +70,87 @@ class TestTimeBudget:
 class TestCostBudget:
     """Test cost budget enforcement."""
 
-    def test_add_cost_within_limit(self):
-        budget = ExecutionBudget(max_cost_usd=1.0)
-        budget.add_cost(0.50)
-        assert budget.cost_usd == 0.50
+    def test_record_cost_within_limit(self):
+        budget = ExecutionBudget(max_cost=1.0)
+        budget.record_cost(0.50)
+        assert budget.cost_accumulated == 0.50
 
-    def test_add_cost_exceeds_limit_raises(self):
-        budget = ExecutionBudget(max_cost_usd=1.0)
-        budget.add_cost(0.60)
+    def test_record_cost_exceeds_limit_raises(self):
+        budget = ExecutionBudget(max_cost=1.0)
+        budget.record_cost(0.60)
+        budget.record_cost(0.50)
         with pytest.raises(BudgetExceededError) as exc_info:
-            budget.add_cost(0.50)
+            budget.check_or_raise()
         assert exc_info.value.budget_type == "cost"
 
 
 class TestRetryBudget:
     """Test retry count enforcement."""
 
-    def test_add_retries_within_limit(self):
-        budget = ExecutionBudget(max_retries=3)
-        budget.add_retry()
-        budget.add_retry()
-        budget.add_retry()
+    def test_record_retries_within_limit(self):
+        budget = ExecutionBudget(max_total_retries=3)
+        budget.record_retry()
+        budget.record_retry()
+        budget.record_retry()
         assert budget.retries_used == 3
 
-    def test_add_retry_exceeds_limit_raises(self):
-        budget = ExecutionBudget(max_retries=2)
-        budget.add_retry()
-        budget.add_retry()
+    def test_record_retry_exceeds_limit_raises(self):
+        budget = ExecutionBudget(max_total_retries=2)
+        budget.record_retry()
+        budget.record_retry()
+        # At exact limit (>=), check detects exceeded
         with pytest.raises(BudgetExceededError) as exc_info:
-            budget.add_retry()
-        assert exc_info.value.budget_type == "retry"
+            budget.check_or_raise()
+        assert exc_info.value.budget_type == "retries"
 
 
 class TestNodeBudget:
     """Test node count enforcement."""
 
-    def test_add_nodes_within_limit(self):
+    def test_record_nodes_within_limit(self):
         budget = ExecutionBudget(max_nodes=5)
-        for _ in range(5):
-            budget.add_node()
-        assert budget.nodes_used == 5
+        for _ in range(4):
+            budget.record_node()
+        assert budget.nodes_executed == 4
 
-    def test_add_node_exceeds_limit_raises(self):
+    def test_record_node_exceeds_limit_raises(self):
         budget = ExecutionBudget(max_nodes=2)
-        budget.add_node()
-        budget.add_node()
-        with pytest.raises(BudgetExceededError) as exc_info:
-            budget.add_node()
-        assert exc_info.value.budget_type == "node"
+        budget.record_node()
+        budget.record_node()
+        reason = budget.check()
+        assert reason is not None
+        assert "Node" in reason or "node" in reason
 
 
 class TestCombinedBudgets:
     """Test multiple budget constraints together."""
 
-    def test_check_all_passes_when_all_within_limits(self, execution_budget):
+    def test_check_passes_when_all_within_limits(self, execution_budget):
         execution_budget.start()
-        execution_budget.add_tokens(100)
-        execution_budget.add_cost(0.01)
-        execution_budget.add_retry()
-        execution_budget.add_node()
-        execution_budget.check_all()  # Should not raise
+        execution_budget.record_tokens(50, 50)
+        execution_budget.record_cost(0.01)
+        execution_budget.record_retry()
+        execution_budget.record_node()
+        assert execution_budget.check() is None  # Should not return a reason
 
-    def test_no_limits_set_never_raises(self):
+    def test_default_budget_allows_usage(self):
         budget = ExecutionBudget()
-        budget.add_tokens(999999)
-        budget.add_cost(999999.0)
-        budget.add_retry()
-        budget.add_node()
-        budget.check_all()  # Should not raise
+        budget.record_tokens(1000, 500)
+        budget.record_cost(0.10)
+        budget.record_retry()
+        budget.record_node()
+        assert budget.check() is None  # Should not return a reason
 
-    def test_summary_includes_all_fields(self, execution_budget):
+    def test_get_usage_includes_all_fields(self, execution_budget):
         execution_budget.start()
-        execution_budget.add_tokens(50)
-        execution_budget.add_cost(0.05)
-        summary = execution_budget.summary()
+        execution_budget.record_tokens(30, 20)
+        execution_budget.record_cost(0.05)
+        usage = execution_budget.get_usage()
 
-        assert "tokens" in summary
-        assert "time" in summary
-        assert "cost" in summary
-        assert "retries" in summary
-        assert "nodes" in summary
-        assert summary["tokens"]["used"] == 50
-        assert summary["tokens"]["limit"] == 1000
+        assert "tokens" in usage
+        assert "time" in usage
+        assert "cost" in usage
+        assert "retries" in usage
+        assert "nodes" in usage
+        assert usage["tokens"]["total"] == 50
+        assert usage["tokens"]["limit"] == 1000

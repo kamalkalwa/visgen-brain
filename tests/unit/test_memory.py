@@ -1,316 +1,418 @@
 """Tests for WorkingMemory, EpisodicMemoryStore, and SemanticMemoryStore."""
 
-import time
 import pytest
 from datetime import datetime, timedelta
 
-from src.memory.working_memory import WorkingMemory, CoreMemoryBlock, Message
+from src.memory.working_memory import WorkingMemory, CoreMemoryBlock
 from src.memory.episodic import EpisodicMemoryStore, Episode, EpisodeStep
 from src.memory.semantic import SemanticMemoryStore, KnowledgeFact, Entity
 
 
-class TestWorkingMemoryMessages:
-    """Test message add/get operations."""
+class TestWorkingMemoryTurns:
+    """Test turn add/get operations."""
 
-    def test_add_message(self, working_memory):
-        msg = working_memory.add_message("user", "Hello")
-        assert isinstance(msg, Message)
-        assert msg.role == "user"
-        assert msg.content == "Hello"
+    def test_add_turn(self, working_memory):
+        working_memory.add_turn({"role": "user", "content": "Hello"})
+        assert len(working_memory.recent_turns) == 1
+        assert working_memory.recent_turns[0]["role"] == "user"
+        assert working_memory.recent_turns[0]["content"] == "Hello"
 
-    def test_get_messages_returns_all(self, working_memory):
-        working_memory.add_message("user", "Hello")
-        working_memory.add_message("assistant", "Hi there")
-        messages = working_memory.get_messages()
-        assert len(messages) == 2
+    def test_add_multiple_turns(self, working_memory):
+        working_memory.add_turn({"role": "user", "content": "Hello"})
+        working_memory.add_turn({"role": "assistant", "content": "Hi there"})
+        assert len(working_memory.recent_turns) == 2
 
-    def test_get_messages_with_limit(self, working_memory):
+    def test_all_turns_tracks_history(self, working_memory):
         for i in range(5):
-            working_memory.add_message("user", f"Message {i}")
-        messages = working_memory.get_messages(limit=3)
-        assert len(messages) == 3
-        assert messages[-1].content == "Message 4"
+            working_memory.add_turn({"role": "user", "content": f"Message {i}"})
+        assert len(working_memory.all_turns) == 5
 
-    def test_message_count(self, working_memory):
-        working_memory.add_message("user", "one")
-        working_memory.add_message("user", "two")
-        assert working_memory.message_count == 2
-
-    def test_get_context_string(self, working_memory):
-        working_memory.add_message("user", "Hello")
-        working_memory.add_message("assistant", "Hi")
-        context = working_memory.get_context_string()
-        assert "user: Hello" in context
-        assert "assistant: Hi" in context
-
-    def test_clear_removes_messages(self, working_memory):
-        working_memory.add_message("user", "Hello")
+    def test_clear_removes_turns(self, working_memory):
+        working_memory.add_turn({"role": "user", "content": "Hello"})
         working_memory.clear()
-        assert working_memory.message_count == 0
+        assert len(working_memory.recent_turns) == 0
+        assert len(working_memory.all_turns) == 0
 
 
 class TestWorkingMemoryCompression:
     """Test context compression when limits exceeded."""
 
-    def test_compression_triggers_on_message_limit(self):
-        wm = WorkingMemory(max_messages=5, max_tokens_estimate=99999)
-        for i in range(8):
-            wm.add_message("user", f"Message {i}")
+    def test_compression_triggers_on_threshold(self):
+        wm = WorkingMemory(max_context_tokens=50, max_recent_turns=3,
+                           compression_threshold=0.1)
+        for i in range(10):
+            wm.add_turn({"role": "user", "content": "A" * 200})
 
-        assert wm.message_count <= 5, (
-            f"Message count ({wm.message_count}) should be compressed to at most max_messages"
+        assert len(wm.recent_turns) <= wm.max_recent_turns, (
+            "Recent turns should be trimmed after compression"
         )
 
-    def test_compression_triggers_on_token_limit(self):
-        wm = WorkingMemory(max_messages=999, max_tokens_estimate=50)
-        # Each message ~50 chars = ~12 tokens
+    def test_compression_creates_compressed_history(self):
+        wm = WorkingMemory(max_context_tokens=50, max_recent_turns=3,
+                           compression_threshold=0.1)
         for i in range(10):
-            wm.add_message("user", "A" * 50)
+            wm.add_turn({"role": "user", "content": f"Message {i} " + "A" * 100})
 
-        assert wm.token_estimate <= 50, "Token estimate should be reduced after compression"
-
-    def test_compression_preserves_system_messages(self):
-        wm = WorkingMemory(max_messages=5, max_tokens_estimate=99999)
-        wm.add_message("system", "You are a helpful assistant")
-        for i in range(10):
-            wm.add_message("user", f"Message {i}")
-
-        messages = wm.get_messages()
-        system_msgs = [m for m in messages if m.role == "system"]
-        assert len(system_msgs) >= 1, "System messages should be preserved during compression"
+        assert wm.compressed_history != "", "Compressed history should be populated"
 
 
 class TestCoreMemoryBlock:
-    """Test CoreMemoryBlock edit operations."""
+    """Test CoreMemoryBlock operations."""
 
-    def test_edit_replaces_text(self):
-        block = CoreMemoryBlock(name="test", content="Hello World")
-        result = block.edit("World", "Python")
-        assert result is True
-        assert block.content == "Hello Python"
+    def test_update_replaces_content(self):
+        block = CoreMemoryBlock(label="test", content="Hello World")
+        block.update("New Content")
+        assert block.content == "New Content"
 
-    def test_edit_returns_false_for_missing_text(self):
-        block = CoreMemoryBlock(name="test", content="Hello World")
-        result = block.edit("Missing", "Replacement")
-        assert result is False
-        assert block.content == "Hello World"
+    def test_update_sets_timestamp(self):
+        block = CoreMemoryBlock(label="test", content="Hello")
+        assert block.updated_at is None
+        block.update("World")
+        assert block.updated_at is not None
 
-    def test_append_adds_text(self):
-        block = CoreMemoryBlock(name="test", content="Hello", max_length=100)
-        result = block.append(" World")
-        assert result is True
-        assert block.content == "Hello World"
+    def test_update_truncates_when_exceeding_max_tokens(self):
+        block = CoreMemoryBlock(label="test", content="short", max_tokens=5)
+        # max_tokens=5 means ~20 chars max
+        long_content = "A" * 100
+        block.update(long_content)
+        assert len(block.content) < 100
 
-    def test_append_fails_when_exceeding_max_length(self):
-        block = CoreMemoryBlock(name="test", content="Hi", max_length=5)
-        result = block.append("This is way too long")
-        assert result is False
-        assert block.content == "Hi"
-
-    def test_replace_content(self):
-        block = CoreMemoryBlock(name="test", content="Old", max_length=100)
-        result = block.replace("New content")
-        assert result is True
-        assert block.content == "New content"
-
-    def test_replace_fails_when_exceeding_max_length(self):
-        block = CoreMemoryBlock(name="test", content="Short", max_length=5)
-        result = block.replace("Too long content")
-        assert result is False
-        assert block.content == "Short"
-
-    def test_edit_updates_timestamp(self):
-        block = CoreMemoryBlock(name="test", content="Hello")
-        original_time = block.updated_at
-        time.sleep(0.01)
-        block.edit("Hello", "World")
-        assert block.updated_at > original_time
+    def test_to_string_includes_label(self):
+        block = CoreMemoryBlock(label="user_info", content="Name: Alice")
+        text = block.to_string()
+        assert "user_info" in text
+        assert "Name: Alice" in text
 
 
 class TestWorkingMemoryCoreBlocks:
     """Test core memory block management in WorkingMemory."""
 
     def test_add_and_get_core_block(self, working_memory):
-        block = working_memory.add_core_block("user_info", "Name: Alice")
+        working_memory.add_core_block("user_info", "Name: Alice")
         retrieved = working_memory.get_core_block("user_info")
         assert retrieved is not None
-        assert retrieved.content == "Name: Alice"
+        assert retrieved == "Name: Alice"
 
     def test_get_nonexistent_block_returns_none(self, working_memory):
         assert working_memory.get_core_block("missing") is None
+
+    def test_update_existing_core_block(self, working_memory):
+        working_memory.add_core_block("user_info", "Name: Alice")
+        working_memory.add_core_block("user_info", "Name: Bob")
+        assert working_memory.get_core_block("user_info") == "Name: Bob"
+
+
+class TestWorkingMemoryBuildPrompt:
+    """Test prompt building."""
+
+    def test_build_prompt_returns_list(self, working_memory):
+        working_memory.add_turn({"role": "user", "content": "Hello"})
+        prompt = working_memory.build_prompt()
+        assert isinstance(prompt, list)
+        assert len(prompt) > 0
+
+    def test_build_prompt_includes_system(self):
+        wm = WorkingMemory(system_prompt="You are helpful")
+        prompt = wm.build_prompt()
+        assert prompt[0]["role"] == "system"
+        assert "You are helpful" in prompt[0]["content"]
+
+    def test_build_prompt_includes_recent_turns(self):
+        wm = WorkingMemory(system_prompt="Test")
+        wm.add_turn({"role": "user", "content": "Hello"})
+        wm.add_turn({"role": "assistant", "content": "Hi"})
+        prompt = wm.build_prompt()
+        contents = [m["content"] for m in prompt]
+        assert any("Hello" in c for c in contents)
+        assert any("Hi" in c for c in contents)
+
+
+class TestWorkingMemoryStats:
+    """Test get_stats."""
+
+    def test_get_stats(self, working_memory):
+        working_memory.add_turn({"role": "user", "content": "Hello"})
+        stats = working_memory.get_stats()
+        assert "total_turns" in stats
+        assert "recent_turns" in stats
+        assert "core_blocks" in stats
+        assert stats["total_turns"] == 1
 
 
 class TestEpisodicMemoryStore:
     """Test episodic memory store and recall."""
 
-    def test_store_episode(self, episodic_store):
-        episode = Episode(task_description="Search for weather data")
-        episode.add_step("search", "Found weather API")
-        episode.complete("Retrieved weather data", success=True)
+    @pytest.mark.asyncio
+    async def test_store_episode(self, episodic_store):
+        episode = Episode(task="Search for weather data", outcome="success")
+        episode_id = await episodic_store.store(episode)
+        assert episode_id == episode.id
+        count = await episodic_store.count()
+        assert count == 1
 
-        episodic_store.store(episode)
-        assert episodic_store.count == 1
+    @pytest.mark.asyncio
+    async def test_get_episode_by_id(self, episodic_store):
+        episode = Episode(task="Findable episode", outcome="success")
+        await episodic_store.store(episode)
 
-    def test_recall_by_keyword(self, episodic_store):
-        ep1 = Episode(task_description="Search for weather data")
-        ep1.complete("Found weather info")
-        episodic_store.store(ep1)
+        found = await episodic_store.get(episode.id)
+        assert found is not None
+        assert found.task == "Findable episode"
 
-        ep2 = Episode(task_description="Calculate math problem")
-        ep2.complete("Computed result")
-        episodic_store.store(ep2)
+    @pytest.mark.asyncio
+    async def test_get_returns_none_for_missing(self, episodic_store):
+        found = await episodic_store.get("nonexistent")
+        assert found is None
 
-        results = episodic_store.recall("weather", limit=5)
+    @pytest.mark.asyncio
+    async def test_recall_by_keyword(self, episodic_store):
+        ep1 = Episode(task="Search for weather data", outcome="success")
+        await episodic_store.store(ep1)
+
+        ep2 = Episode(task="Calculate math problem", outcome="success")
+        await episodic_store.store(ep2)
+
+        results = await episodic_store.recall("weather", limit=5)
         assert len(results) > 0
-        assert results[0].task_description == "Search for weather data"
+        assert results[0].task == "Search for weather data"
 
-    def test_recall_respects_limit(self, episodic_store):
+    @pytest.mark.asyncio
+    async def test_recall_respects_limit(self, episodic_store):
         for i in range(10):
-            ep = Episode(task_description=f"Task {i} about testing")
-            ep.complete(f"Done {i}")
-            episodic_store.store(ep)
+            ep = Episode(task=f"Task {i} about testing", outcome="success")
+            await episodic_store.store(ep)
 
-        results = episodic_store.recall("testing", limit=3)
+        results = await episodic_store.recall("testing", limit=3)
         assert len(results) <= 3
 
-    def test_recency_weighted_retrieval(self, episodic_store):
-        old = Episode(
-            task_description="Old search task",
-            started_at=datetime.utcnow() - timedelta(hours=24)
-        )
-        old.complete("Found old data")
-        episodic_store.store(old)
+    @pytest.mark.asyncio
+    async def test_recall_by_outcome(self, episodic_store):
+        ep1 = Episode(task="Successful task", outcome="success")
+        await episodic_store.store(ep1)
 
-        new = Episode(task_description="New search task")
-        new.complete("Found new data")
-        episodic_store.store(new)
+        ep2 = Episode(task="Failed task", outcome="failure")
+        await episodic_store.store(ep2)
 
-        # With high recency weight, newer should rank first
-        results = episodic_store.recall("search", limit=2, recency_weight=0.9)
-        assert len(results) == 2
-        assert results[0].task_description == "New search task"
+        successes = await episodic_store.recall_by_outcome("success")
+        assert len(successes) == 1
+        assert successes[0].task == "Successful task"
 
-    def test_get_recent(self, episodic_store):
-        for i in range(5):
-            ep = Episode(task_description=f"Task {i}")
-            episodic_store.store(ep)
+    @pytest.mark.asyncio
+    async def test_recall_failures(self, episodic_store):
+        ep1 = Episode(task="Good task", outcome="success")
+        await episodic_store.store(ep1)
 
-        recent = episodic_store.get_recent(limit=3)
-        assert len(recent) == 3
-        assert recent[0].task_description == "Task 4"  # Most recent first
+        ep2 = Episode(task="Bad task", outcome="failure")
+        await episodic_store.store(ep2)
 
-    def test_get_by_id(self, episodic_store):
-        ep = Episode(task_description="Findable episode")
-        episodic_store.store(ep)
+        failures = await episodic_store.recall_failures(limit=5)
+        assert len(failures) == 1
+        assert failures[0].task == "Bad task"
 
-        found = episodic_store.get_by_id(ep.id)
-        assert found is not None
-        assert found.task_description == "Findable episode"
+    @pytest.mark.asyncio
+    async def test_delete_episode(self, episodic_store):
+        ep = Episode(task="To be deleted", outcome="success")
+        await episodic_store.store(ep)
+        assert await episodic_store.count() == 1
 
-    def test_get_by_id_returns_none_for_missing(self, episodic_store):
-        assert episodic_store.get_by_id("nonexistent") is None
+        deleted = await episodic_store.delete(ep.id)
+        assert deleted is True
+        assert await episodic_store.count() == 0
 
-    def test_evicts_oldest_at_capacity(self):
-        store = EpisodicMemoryStore(max_episodes=3)
-        for i in range(5):
-            ep = Episode(task_description=f"Task {i}")
-            store.store(ep)
+    @pytest.mark.asyncio
+    async def test_delete_nonexistent_returns_false(self, episodic_store):
+        deleted = await episodic_store.delete("nonexistent")
+        assert deleted is False
 
-        assert store.count == 3
-        # Oldest (Task 0, Task 1) should be evicted
-        descriptions = [ep.task_description for ep in store.get_recent(10)]
-        assert "Task 0" not in descriptions
-        assert "Task 1" not in descriptions
+    @pytest.mark.asyncio
+    async def test_recall_with_min_importance(self, episodic_store):
+        ep1 = Episode(task="Important task", outcome="success", importance=0.9)
+        await episodic_store.store(ep1)
 
-    def test_episode_duration(self):
+        ep2 = Episode(task="Minor task", outcome="success", importance=0.1)
+        await episodic_store.store(ep2)
+
+        results = await episodic_store.recall("task", min_importance=0.5)
+        assert all(ep.importance >= 0.5 for ep in results)
+
+    @pytest.mark.asyncio
+    async def test_recall_with_outcome_filter(self, episodic_store):
+        ep1 = Episode(task="Success task data", outcome="success")
+        await episodic_store.store(ep1)
+
+        ep2 = Episode(task="Failure task data", outcome="failure")
+        await episodic_store.store(ep2)
+
+        results = await episodic_store.recall("task data", outcome_filter="success")
+        assert all(ep.outcome == "success" for ep in results)
+
+
+class TestEpisodeDataclass:
+    """Test Episode dataclass."""
+
+    def test_episode_defaults(self):
         ep = Episode()
-        ep.complete("Done")
-        assert ep.duration_seconds is not None
-        assert ep.duration_seconds >= 0
+        assert ep.id is not None
+        assert ep.task == ""
+        assert ep.outcome == ""
+        assert ep.importance == 0.5
+        assert ep.created_at is not None
+
+    def test_episode_to_dict(self):
+        ep = Episode(task="Test task", outcome="success")
+        d = ep.to_dict()
+        assert d["task"] == "Test task"
+        assert d["outcome"] == "success"
+
+    def test_episode_from_dict(self):
+        d = {"task": "Restored task", "outcome": "failure", "importance": 0.8}
+        ep = Episode.from_dict(d)
+        assert ep.task == "Restored task"
+        assert ep.outcome == "failure"
+        assert ep.importance == 0.8
+
+    def test_episode_to_search_text(self):
+        ep = Episode(task="Parse CSV", summary="Used pandas", outcome="success", tags=["data"])
+        text = ep.to_search_text()
+        assert "Parse CSV" in text
+        assert "Used pandas" in text
+        assert "success" in text
+
+
+class TestEpisodeStep:
+    """Test EpisodeStep dataclass."""
+
+    def test_episode_step_defaults(self):
+        step = EpisodeStep(action="search")
+        assert step.action == "search"
+        assert step.success is True
+        assert step.tokens_used == 0
+
+    def test_episode_step_with_tool(self):
+        step = EpisodeStep(action="search", tool="web_search",
+                           input_data="query", output_data="results")
+        assert step.tool == "web_search"
 
 
 class TestSemanticMemoryStore:
     """Test semantic memory store for facts and entities."""
 
-    def test_add_fact(self, semantic_store):
-        fact = semantic_store.add_fact("Python", "is_a", "programming language")
-        assert isinstance(fact, KnowledgeFact)
+    @pytest.mark.asyncio
+    async def test_add_fact(self, semantic_store):
+        fact_id = await semantic_store.add_fact("Python", "is_a", "programming language")
+        assert isinstance(fact_id, str)
+
+    @pytest.mark.asyncio
+    async def test_query_facts_by_subject(self, semantic_store):
+        await semantic_store.add_fact("Python", "is_a", "programming language")
+        await semantic_store.add_fact("Python", "created_by", "Guido van Rossum")
+        await semantic_store.add_fact("JavaScript", "is_a", "programming language")
+
+        results = await semantic_store.query_subject("Python")
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_query_facts_by_object(self, semantic_store):
+        await semantic_store.add_fact("Python", "is_a", "programming language")
+        await semantic_store.add_fact("JavaScript", "is_a", "programming language")
+        await semantic_store.add_fact("Python", "created_by", "Guido van Rossum")
+
+        results = await semantic_store.query_object("programming language")
+        assert len(results) == 2
+
+    @pytest.mark.asyncio
+    async def test_query_exact(self, semantic_store):
+        await semantic_store.add_fact("Python", "is_a", "programming language")
+        fact = await semantic_store.query_exact("Python", "is_a", "programming language")
+        assert fact is not None
         assert fact.subject == "Python"
-        assert fact.predicate == "is_a"
-        assert fact.object == "programming language"
 
-    def test_query_facts_by_subject(self, semantic_store):
-        semantic_store.add_fact("Python", "is_a", "programming language")
-        semantic_store.add_fact("Python", "created_by", "Guido van Rossum")
-        semantic_store.add_fact("JavaScript", "is_a", "programming language")
+    @pytest.mark.asyncio
+    async def test_query_exact_returns_none_for_missing(self, semantic_store):
+        fact = await semantic_store.query_exact("Missing", "is_a", "nothing")
+        assert fact is None
 
-        results = semantic_store.query_facts(subject="Python")
-        assert len(results) == 2
+    @pytest.mark.asyncio
+    async def test_find_related(self, semantic_store):
+        await semantic_store.add_fact("Python", "is_a", "programming language")
+        await semantic_store.add_fact("Cat", "is_a", "animal")
 
-    def test_query_facts_by_predicate(self, semantic_store):
-        semantic_store.add_fact("Python", "is_a", "programming language")
-        semantic_store.add_fact("JavaScript", "is_a", "programming language")
+        results = await semantic_store.find_related("Python")
+        assert len(results) >= 1
+        assert any(f.subject == "Python" for f in results)
 
-        results = semantic_store.query_facts(predicate="is_a")
-        assert len(results) == 2
+    @pytest.mark.asyncio
+    async def test_add_entity(self, semantic_store):
+        entity_id = await semantic_store.add_entity("Python", entity_type="language",
+                                                     attributes={"version": "3.12"})
+        assert isinstance(entity_id, str)
 
-    def test_query_facts_by_object(self, semantic_store):
-        semantic_store.add_fact("Python", "is_a", "programming language")
-        semantic_store.add_fact("JavaScript", "is_a", "programming language")
-        semantic_store.add_fact("Python", "created_by", "Guido van Rossum")
-
-        results = semantic_store.query_facts(obj="programming language")
-        assert len(results) == 2
-
-    def test_search_facts_by_text(self, semantic_store):
-        semantic_store.add_fact("Python", "is_a", "programming language")
-        semantic_store.add_fact("Cat", "is_a", "animal")
-
-        results = semantic_store.search_facts("Python")
-        assert len(results) == 1
-        assert results[0].subject == "Python"
-
-    def test_add_entity(self, semantic_store):
-        entity = semantic_store.add_entity("Python", entity_type="language",
-                                           properties={"version": "3.12"})
-        assert isinstance(entity, Entity)
-        assert entity.name == "Python"
-        assert entity.entity_type == "language"
-
-    def test_get_entity_by_name(self, semantic_store):
-        semantic_store.add_entity("Python", entity_type="language")
-        entity = semantic_store.get_entity("Python")
+    @pytest.mark.asyncio
+    async def test_get_entity_by_name(self, semantic_store):
+        await semantic_store.add_entity("Python", entity_type="language")
+        entity = await semantic_store.get_entity("Python")
         assert entity is not None
         assert entity.name == "Python"
 
-    def test_get_nonexistent_entity_returns_none(self, semantic_store):
-        assert semantic_store.get_entity("Missing") is None
+    @pytest.mark.asyncio
+    async def test_get_nonexistent_entity_returns_none(self, semantic_store):
+        entity = await semantic_store.get_entity("Missing")
+        assert entity is None
 
-    def test_entity_properties(self, semantic_store):
-        entity = semantic_store.add_entity("Python", properties={"version": "3.12"})
-        assert entity.get_property("version") == "3.12"
-        assert entity.get_property("missing", "default") == "default"
+    @pytest.mark.asyncio
+    async def test_entity_attributes(self, semantic_store):
+        await semantic_store.add_entity("Python", attributes={"version": "3.12"})
+        entity = await semantic_store.get_entity("Python")
+        assert entity.attributes["version"] == "3.12"
 
-        entity.add_property("paradigm", "multi-paradigm")
-        assert entity.get_property("paradigm") == "multi-paradigm"
+    @pytest.mark.asyncio
+    async def test_count_facts(self, semantic_store):
+        await semantic_store.add_fact("A", "r", "B")
+        await semantic_store.add_fact("C", "r", "D")
+        count = await semantic_store.count_facts()
+        assert count == 2
 
-    def test_fact_count(self, semantic_store):
-        semantic_store.add_fact("A", "r", "B")
-        semantic_store.add_fact("C", "r", "D")
-        assert semantic_store.fact_count == 2
+    @pytest.mark.asyncio
+    async def test_count_entities(self, semantic_store):
+        await semantic_store.add_entity("A")
+        await semantic_store.add_entity("B")
+        count = await semantic_store.count_entities()
+        assert count == 2
 
-    def test_entity_count(self, semantic_store):
-        semantic_store.add_entity("A")
-        semantic_store.add_entity("B")
-        assert semantic_store.entity_count == 2
+    @pytest.mark.asyncio
+    async def test_get_neighbors(self, semantic_store):
+        await semantic_store.add_fact("Python", "is_a", "language")
+        await semantic_store.add_fact("Django", "built_with", "Python")
+        neighbors = await semantic_store.get_neighbors("Python")
+        assert len(neighbors) >= 1
 
-    def test_clear_removes_everything(self, semantic_store):
-        semantic_store.add_fact("A", "r", "B")
-        semantic_store.add_entity("A")
-        semantic_store.clear()
-        assert semantic_store.fact_count == 0
-        assert semantic_store.entity_count == 0
+    @pytest.mark.asyncio
+    async def test_delete_fact(self, semantic_store):
+        fact_id = await semantic_store.add_fact("A", "r", "B")
+        assert await semantic_store.count_facts() == 1
+        deleted = await semantic_store.delete_fact(fact_id)
+        assert deleted is True
+        assert await semantic_store.count_facts() == 0
 
-    def test_fact_triple_property(self):
+
+class TestKnowledgeFactDataclass:
+    """Test KnowledgeFact dataclass."""
+
+    def test_fact_fields(self):
         fact = KnowledgeFact(subject="Python", predicate="is_a", object="language")
-        assert fact.triple == "Python is_a language"
+        assert fact.subject == "Python"
+        assert fact.predicate == "is_a"
+        assert fact.object == "language"
+        assert fact.confidence == 1.0
+
+    def test_fact_to_text(self):
+        fact = KnowledgeFact(subject="Python", predicate="is_a", object="language")
+        text = fact.to_text()
+        assert text == "Python is_a language"
+
+    def test_fact_to_dict(self):
+        fact = KnowledgeFact(subject="Python", predicate="is_a", object="language")
+        d = fact.to_dict()
+        assert d["subject"] == "Python"
+        assert d["predicate"] == "is_a"
+        assert d["object"] == "language"

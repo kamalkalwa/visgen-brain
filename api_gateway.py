@@ -2,19 +2,25 @@
 
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.security import OAuth2PasswordBearer
-from fastapi.middleware.cors import CORSMiddleware  # Add this import
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 import asyncio
 import jwt
 from datetime import datetime, timedelta
 import os
 import hashlib
 from utils.logger import logger
+from integration.module_orchestrator import ModuleOrchestrator
 
-# from integration.module_orchestrator import ModuleOrchestrator
+app = FastAPI(
+    title="VisGen AI Brain",
+    description="Autonomous AI agent framework with cognitive architecture",
+    version="0.1.0",
+)
 
-app = FastAPI()
+orchestrator: Optional[ModuleOrchestrator] = None
 
 # Add CORS middleware
 app.add_middleware(
@@ -55,18 +61,20 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     response: str
 
-# orchestrator = ModuleOrchestrator(env='dev')  # or 'prod' for production
-# logger = Logger(__name__, env='dev')  # or 'prod' for production
-
 @app.on_event("startup")
 async def startup_event():
-    await orchestrator.initialize()
-    asyncio.create_task(orchestrator.run())
-    logger.info("API Gateway started")
+    global orchestrator
+    orchestrator = ModuleOrchestrator()
+    try:
+        await orchestrator.initialize()
+        asyncio.create_task(orchestrator.run())
+        logger.info("API Gateway started with full orchestration")
+    except Exception as e:
+        logger.warning(f"Orchestrator init failed (RabbitMQ may be down): {e}")
+        logger.info("API Gateway started in limited mode — /health and /status available")
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    # Implement graceful shutdown logic here
     logger.info("API Gateway shutting down")
 
 def create_access_token(data: dict):
@@ -138,9 +146,23 @@ async def create_task(request: TaskRequest, current_user: str = Depends(get_curr
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/health")
+async def health_check():
+    """Unauthenticated health check for load balancers and uptime monitors."""
+    modules_ready = orchestrator is not None and orchestrator.message_bus is not None
+    return {
+        "status": "healthy",
+        "version": app.version,
+        "orchestrator": "connected" if modules_ready else "limited",
+        "modules": list(orchestrator.modules.keys()) if orchestrator else [],
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
 @app.get("/status")
 async def get_status(current_user: str = Depends(get_current_user)):
     logger.info(f"Status request from user: {current_user}")
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Orchestrator not initialized")
     return orchestrator.get_module_status()
 
 if __name__ == "__main__":

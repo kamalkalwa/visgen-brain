@@ -8,6 +8,8 @@ from typing_extensions import TypedDict
 import re
 import time
 import json
+import random
+from pathlib import Path
 
 # LangChain and related imports
 from langchain_core.messages import BaseMessage, SystemMessage
@@ -28,6 +30,8 @@ from difflib import SequenceMatcher
 
 # Local imports
 from utils.logger import logger
+from tools.source_router import source_router
+from tools.browsing_metrics import metrics as browsing_metrics
 
 from langchain.prompts.chat import ChatPromptTemplate
 from langchain.prompts.chat import SystemMessagePromptTemplate
@@ -49,6 +53,91 @@ from urllib.parse import urlparse
 from functools import lru_cache
 
 model = SentenceTransformer('all-MiniLM-L6-v2')
+
+# --- Anti-detection constants ---
+
+# Realistic user-agent pool (desktop Chrome on Windows/Mac)
+_USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:125.0) Gecko/20100101 Firefox/125.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+]
+
+_VIEWPORT_SIZES = [
+    {"width": 1366, "height": 768},
+    {"width": 1440, "height": 900},
+    {"width": 1536, "height": 864},
+    {"width": 1920, "height": 1080},
+    {"width": 1680, "height": 1050},
+    {"width": 1280, "height": 800},
+]
+
+# JavaScript stealth script to mask automation signals
+_STEALTH_SCRIPT = """
+// Remove webdriver flag
+Object.defineProperty(navigator, 'webdriver', {
+    get: () => undefined
+});
+
+// Fix plugins array (headless has 0 plugins)
+Object.defineProperty(navigator, 'plugins', {
+    get: () => {
+        const plugins = [
+            { name: 'Chrome PDF Plugin', filename: 'internal-pdf-viewer' },
+            { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai' },
+            { name: 'Native Client', filename: 'internal-nacl-plugin' }
+        ];
+        plugins.length = 3;
+        return plugins;
+    }
+});
+
+// Fix languages
+Object.defineProperty(navigator, 'languages', {
+    get: () => ['en-US', 'en']
+});
+
+// Add chrome runtime object
+window.chrome = window.chrome || {};
+window.chrome.runtime = window.chrome.runtime || {};
+
+// Fix permissions query
+const originalQuery = window.navigator.permissions.query;
+window.navigator.permissions.query = (parameters) =>
+    parameters.name === 'notifications'
+        ? Promise.resolve({ state: Notification.permission })
+        : originalQuery(parameters);
+
+// Hide automation-related properties
+delete window.cdc_adoQpoasnfa76pfcZLmcfl_Array;
+delete window.cdc_adoQpoasnfa76pfcZLmcfl_Promise;
+delete window.cdc_adoQpoasnfa76pfcZLmcfl_Symbol;
+
+// Fix iframe contentWindow
+const originalAttachShadow = Element.prototype.attachShadow;
+Element.prototype.attachShadow = function(init) {
+    return originalAttachShadow.call(this, {...init, mode: 'open'});
+};
+"""
+
+# Session storage directory for cookie persistence
+_SESSION_DIR = Path("./browser_sessions")
+_SESSION_DIR.mkdir(exist_ok=True)
+
+# Concurrency guard: limit simultaneous browser instances
+_BROWSER_SEMAPHORE = asyncio.Semaphore(2)
+
+# Default recursion (step) limits per task strategy
+_RECURSION_LIMITS = {
+    "api_search": 50,
+    "direct_nav": 75,
+    "browser_search": 100,
+}
 
 def _getpass(env_var: str):
     if not os.environ.get(env_var):
@@ -115,10 +204,12 @@ async def click(state: AgentState):
         except Exception:
             return f"Error: no bbox for : {bbox_id}"
         x, y = bbox["x"], bbox["y"]
-        await page.mouse.click(x, y)
-        # TODO: In the paper, they automatically parse any downloaded PDFs
-        # We could add something similar here as well and generally
-        # improve response format.
+        # Human-like: small positional jitter + pre-click delay
+        await asyncio.sleep(random.uniform(0.2, 0.8))
+        jitter_x = x + random.uniform(-2, 2)
+        jitter_y = y + random.uniform(-2, 2)
+        await page.mouse.click(jitter_x, jitter_y)
+        await asyncio.sleep(random.uniform(0.1, 0.4))
         return f"Clicked {bbox_id}"
     except Exception as e:
         logger.error(f"Error in click: {str(e)}")
@@ -129,7 +220,6 @@ async def type_text(state: AgentState):
     logger.info(f"Typing text: {state}")
     try:
         page = state["page"]
-        # type_args = state["prediction"]["args"]
         type_args = state["prediction"].get("args", [])
         if type_args is None or len(type_args) != 2:
             return (
@@ -137,17 +227,31 @@ async def type_text(state: AgentState):
             )
         bbox_id = type_args[0]
         bbox_id = int(bbox_id)
-        # bbox = state["bboxes"][bbox_id]
         bboxes = state.get("bboxes", [])
         bbox = bboxes[bbox_id]
         x, y = bbox["x"], bbox["y"]
         text_content = type_args[1]
-        await page.mouse.click(x, y)
-        # Check if MacOS
+
+        # Human-like click with slight positional jitter
+        jitter_x = x + random.uniform(-2, 2)
+        jitter_y = y + random.uniform(-2, 2)
+        await page.mouse.click(jitter_x, jitter_y)
+        await asyncio.sleep(random.uniform(0.1, 0.3))
+
+        # Select all and clear existing content
         select_all = "Meta+A" if platform.system() == "Darwin" else "Control+A"
         await page.keyboard.press(select_all)
+        await asyncio.sleep(random.uniform(0.05, 0.15))
         await page.keyboard.press("Backspace")
-        await page.keyboard.type(text_content)
+        await asyncio.sleep(random.uniform(0.1, 0.3))
+
+        # Type each character with variable human-like delay
+        for char in text_content:
+            delay_ms = random.randint(45, 180)
+            await page.keyboard.type(char, delay=delay_ms)
+
+        # Pause before hitting Enter (like a human reviewing what they typed)
+        await asyncio.sleep(random.uniform(0.3, 0.8))
         await page.keyboard.press("Enter")
         return f"Typed {text_content} and submitted"
     except Exception as e:
@@ -202,18 +306,25 @@ async def go_back(state: AgentState):
     logger.info(f"Going back: {state}")
     try:
         page = state["page"]
+        # Human-like delay before navigating back
+        await asyncio.sleep(random.uniform(0.8, 2.0))
         await page.go_back()
+        await asyncio.sleep(random.uniform(0.5, 1.2))
         return f"Navigated back a page to {page.url}."
     except Exception as e:
         logger.error(f"Error in go_back: {str(e)}")
         raise RuntimeError(f"Error in go_back: {str(e)}")
 
 async def to_google(state: AgentState):
-    logger.info(f"Navigating to google: {state}")
+    logger.info(f"Navigating to search engine: {state}")
     try:
         page = state["page"]
-        await page.goto("https://www.google.com/")
-        return "Navigated to google.com."
+        # Human-like delay before navigation
+        await asyncio.sleep(random.uniform(1.5, 3.5))
+        await page.goto("https://duckduckgo.com/")
+        # Wait for page to settle like a human would
+        await asyncio.sleep(random.uniform(0.5, 1.5))
+        return "Navigated to duckduckgo.com."
     except Exception as e:
         logger.error(f"Error in to_google: {str(e)}")
         raise RuntimeError(f"Error in to_google: {str(e)}")
@@ -222,44 +333,46 @@ async def refocus(state: AgentState):
     logger.info(f"Refocusing on the original task: {state}")
     try:
         current_subtask = state["subtasks"][state["current_subtask"]]
-        refocus_prompt = f"The current task objective is: {state['input']}\nWe are currently working on {current_subtask}.\nAction history: {state['action_history']}\nSuggest a relevant task among the subtasks: {state['subtasks']}"
-        
+        refocus_prompt = f"The current task objective is: {state['input']}\nWe are currently working on {current_subtask}.\nAction history: {state['action_history']}\nSuggest a concise search query to refocus on the task."
+
         try:
-            refocus_query = await llm.ainvoke(refocus_prompt)
-            logger.debug(f"Refocus query: {refocus_query}")
+            refocus_query = await get_llm().ainvoke(refocus_prompt)
+            refocus_query_text = refocus_query.content if hasattr(refocus_query, 'content') else str(refocus_query)
+            logger.debug(f"Refocus query: {refocus_query_text}")
         except Exception as e:
             logger.error(f"Error generating refocus query: {str(e)}")
-            refocus_query = f"continue {state['input']}"
+            refocus_query_text = state['input']
 
+        if state["refocus_attempts"] is None:
+            state["refocus_attempts"] = 0
+
+        # Attempt 1: Try API search first (no browser navigation needed)
+        if state["refocus_attempts"] < 2:
+            api_results = await try_api_search(refocus_query_text, max_results=3)
+            if api_results:
+                result_summary = "\n".join(api_results[:3])
+                state["observation"] = f"Refocused via API search. Top results:\n{result_summary}"
+                state["current_subtask"] = 0
+                state["refocus_attempts"] += 1
+                logger.info("Refocused using DDG API search (no browser navigation).")
+                return state
+
+        # Attempt 2: Fall back to browser-based search (last resort)
         page = state["page"]
         try:
             await to_google(state)
-            logger.debug(f"Navigated to Google.")
+            logger.debug("Navigated to DuckDuckGo for browser-based refocus.")
         except Exception as e:
-            logger.error(f"Error navigating to Google: {str(e)}")
-            state["observation"] = "Failed to navigate to Google for refocusing."
+            logger.error(f"Error navigating to search engine: {str(e)}")
+            state["observation"] = "Failed to navigate to search engine for refocusing."
             return state
 
-        # try:
-        #     await page.wait_for_selector('input[name="q"]', timeout=60000)
-        #     logger.debug(f"Found search input.")
-        #     await page.fill('input[name="q"]', refocus_query)
-        #     logger.debug(f"Filled search input with: {refocus_query}")
-        #     await page.keyboard.press('Enter')
-        #     logger.debug(f"Pressed Enter after filling search input.")
-        # except Exception as e:
-        #     logger.error(f"Error performing Google search: {str(e)}")
-        #     state["observation"] = f"Failed to search Google for: {refocus_query}"
-        #     return state
-
-        state["observation"] = f"Refocused on the task. Searched for: {refocus_query}"
+        state["observation"] = f"Refocused on the task via browser. Searched for: {refocus_query_text}"
         state["current_subtask"] = 0
-        if state["refocus_attempts"] is None:
-            state["refocus_attempts"] = 0
         state["refocus_attempts"] += 1
         logger.debug(f"Refocus attempts: {state['refocus_attempts']}")
         return state
-        
+
     except Exception as e:
         logger.error(f"Unexpected error in refocus: {str(e)}")
         state["observation"] = f"Failed to refocus due to an unexpected error: {str(e)}"
@@ -411,8 +524,14 @@ async def mark_page(page):
             logger.error("The page is already closed.")
             return {"img": None, "bboxes": []}
 
+        # Wait for page to be in a stable state after navigation
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:
+            pass  # Best-effort wait
+
         await page.evaluate(mark_page_script)
-        
+
         bboxes = None
         for _ in range(10):
             try:
@@ -420,8 +539,18 @@ async def mark_page(page):
                 if bboxes:
                     break
             except Exception as e:
-                logger.warning(f"Error while marking page, retrying: {str(e)}")
-                await asyncio.sleep(3)
+                if "destroyed" in str(e).lower() or "navigation" in str(e).lower():
+                    # Page navigated — wait for new page to load, then re-inject script
+                    logger.warning("Navigation detected during marking, waiting for new page...")
+                    await asyncio.sleep(2)
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                        await page.evaluate(mark_page_script)
+                    except Exception:
+                        pass
+                else:
+                    logger.warning(f"Error while marking page, retrying: {str(e)}")
+                    await asyncio.sleep(3)
         
         if not bboxes:
             raise Exception("Failed to mark page after multiple attempts")
@@ -488,17 +617,36 @@ def parse(text: str) -> dict:
     logger.info(f"Parsing: {text}")
     try:
         action_prefix = "Action: "
-        if not text.strip().split("\n")[-1].startswith(action_prefix):
-            return {"action": "retry", "args": f"Could not parse LLM Output: {text}"}
-        action_block = text.strip().split("\n")[-1]
+        lines = text.strip().split("\n")
 
-        action_str = action_block[len(action_prefix) :]
+        # Try to find a line starting with "Action: " (check last lines first)
+        action_line = None
+        for line in reversed(lines):
+            stripped = line.strip()
+            if stripped.startswith(action_prefix):
+                action_line = stripped
+                break
+
+        # Fallback: try to match known action patterns on the last line
+        if action_line is None:
+            last_line = lines[-1].strip()
+            known_actions = ["Click", "Type", "Scroll", "Wait", "GoBack", "Google", "ANSWER", "Refocus"]
+            for known in known_actions:
+                if last_line.startswith(known):
+                    action_line = action_prefix + last_line
+                    break
+
+        if action_line is None:
+            return {"action": "retry", "args": f"Could not parse LLM Output: {text}"}
+
+        action_str = action_line[len(action_prefix):]
         split_output = action_str.split(" ", 1)
         if len(split_output) == 1:
             action, action_input = split_output[0], None
         else:
             action, action_input = split_output
-        action = action.strip()
+        # Strip trailing semicolons/punctuation from action name (e.g. "ANSWER;" -> "ANSWER")
+        action = action.strip().rstrip(";:,.")
         if action_input is not None:
             action_input = [
                 inp.strip().strip("[]") for inp in action_input.strip().split(";")
@@ -592,7 +740,7 @@ prompt = ChatPromptTemplate.from_messages([
                     3. Scroll up or down.
                     4. Wait 
                     5. Go back
-                    6. Return to google to start over.
+                    6. Return to DuckDuckGo to start over.
                     7. Respond with the final answer if confidence > 0.9
                     8. Refocus action on task objective
 
@@ -640,26 +788,90 @@ prompt = ChatPromptTemplate.from_messages([
     ("human", "{task_info}\n\n{input}\n\n{img}\n\n{bbox_descriptions}\n\n{scratchpad}")
 ])
 
-llm = ChatGoogleGenerativeAI(model="gemini-1.5-pro-latest", max_tokens=4096)
+_llm_instance = None
+
+def get_llm():
+    global _llm_instance
+    if _llm_instance is None:
+        _llm_instance = ChatGoogleGenerativeAI(model="gemini-2.5-flash", max_tokens=4096)
+    return _llm_instance
+
+
+# --- API-first search: avoid browser when possible ---
+
+async def try_api_search(query: str, max_results: int = 5) -> Optional[List[str]]:
+    """Attempt to answer a search query via the DuckDuckGo API (no browser needed).
+    Returns a list of result strings, or None if the API call fails."""
+    try:
+        from python.helpers.duckduckgo_search import search as ddg_search
+        results = ddg_search(query, results=max_results)
+        if results and len(results) > 0:
+            logger.info(f"API search returned {len(results)} results for: {query}")
+            return results
+        return None
+    except Exception as e:
+        logger.warning(f"DDG API search failed for '{query}': {e}")
+        return None
+
+
+async def classify_task_strategy(objective: str) -> str:
+    """Use LLM to decide if a task can be answered via API search or needs browser interaction.
+
+    Returns one of: 'api_search', 'direct_nav', 'browser_search'
+    """
+    classification_prompt = f"""Classify this task into exactly one category:
+
+Task: {objective}
+
+Categories:
+- api_search: The task is a factual lookup or information query that can be answered with search results alone (e.g., "what is the price of X", "find info about Y", "who is Z").
+- direct_nav: The task requires navigating to a specific known URL and interacting with it (e.g., "go to youtube.com and play X", "fill out a form on site.com").
+- browser_search: The task requires searching AND interactive browsing (e.g., "find and compare products", "search for X and click the first result to extract data").
+
+Reply with ONLY the category name, nothing else."""
+
+    try:
+        response = await cached_llm_predict(classification_prompt)
+        strategy = response.strip().lower().replace("'", "").replace('"', '')
+        if strategy in ('api_search', 'direct_nav', 'browser_search'):
+            logger.info(f"Task classified as: {strategy}")
+            return strategy
+        logger.warning(f"Unknown strategy '{strategy}', defaulting to browser_search")
+        return 'browser_search'
+    except Exception as e:
+        logger.warning(f"Task classification failed: {e}, defaulting to browser_search")
+        return 'browser_search'
+
+# Module-level reference for the agent chain (created lazily via property-like access)
+llm = None
 
 @lru_cache(maxsize=100)
 async def cached_llm_predict(prompt: str):
-    return await llm.apredict(prompt)
+    return await get_llm().apredict(prompt)
 
-agent = (
-    annotate
-| RunnablePassthrough.assign(
-    prediction=format_descriptions
-    | RunnableLambda(log_formatting_descriptions)  # Log after formatting descriptions
-    | prompt
-    | RunnableLambda(log_prompt)  # Log after prompt
-    | llm
-    | RunnableLambda(log_llm_response)  # Log after LLM response
-    | StrOutputParser()
-    | RunnableLambda(log_parsing)  # Log after parsing
-    | parse
+def _build_agent():
+    return (
+        annotate
+    | RunnablePassthrough.assign(
+        prediction=format_descriptions
+        | RunnableLambda(log_formatting_descriptions)
+        | prompt
+        | RunnableLambda(log_prompt)
+        | get_llm()
+        | RunnableLambda(log_llm_response)
+        | StrOutputParser()
+        | RunnableLambda(log_parsing)
+        | parse
+        )
     )
-)
+
+_agent_instance = None
+
+def _get_agent():
+    global _agent_instance
+    if _agent_instance is None:
+        _agent_instance = _build_agent()
+    return _agent_instance
 
 def update_scratchpad(state: AgentState):
     logger.info(f"Updating scratchpad: {state}")
@@ -672,7 +884,7 @@ def update_scratchpad(state: AgentState):
             else:
                 # Handle the case where old is a string
                 txt = old
-            
+
             # Find the last step number
             last_line = txt.rsplit("\n", 1)[-1]
             match = re.search(r'\d+', last_line)
@@ -683,23 +895,12 @@ def update_scratchpad(state: AgentState):
         else:
             txt = "Previous action observations:"
             step = 1
-        
+
         new_txt = f"{txt}\n{step}. {state['observation']}"
         return {**state, "scratchpad": new_txt}
     except Exception as e:
         logger.error(f"Error in update_scratchpad: {str(e)}")
-        # Instead of raising an error, return the state with an error message in the scratchpad
-        # error_txt = f"Error updating scratchpad: {str(e)}"
-        # return {**state, "scratchpad": error_txt}
         raise RuntimeError(f"Error in update_scratchpad: {str(e)}")
-    
-
-graph_builder = StateGraph(AgentState)
-graph_builder.add_node("agent", agent)
-graph_builder.add_edge(START, "agent")
-graph_builder.add_node("update_scratchpad", update_scratchpad)
-graph_builder.add_edge("update_scratchpad", "agent")
-
 
 
 tools = {
@@ -714,17 +915,6 @@ tools = {
 }
 
 
-for node_name, tool in tools.items():
-    graph_builder.add_node(
-        node_name,
-        # The lambda ensures the function's string output is mapped to the "observation"
-        # key in the AgentState
-        RunnableLambda(tool) | (lambda observation: {"observation": observation}),
-    )
-    # Always return to the agent (by means of the update-scratchpad node)
-    graph_builder.add_edge(node_name, "update_scratchpad")
-
-
 def select_tool(state: AgentState):
     # Any time the agent completes, this function
     # is called to route the output to a tool or
@@ -736,9 +926,28 @@ def select_tool(state: AgentState):
         return "agent"
     return action
 
-graph_builder.add_conditional_edges("agent", select_tool)
 
-graph = graph_builder.compile()
+_graph_instance = None
+
+def _get_graph():
+    global _graph_instance
+    if _graph_instance is None:
+        graph_builder = StateGraph(AgentState)
+        graph_builder.add_node("agent", _get_agent())
+        graph_builder.add_edge(START, "agent")
+        graph_builder.add_node("update_scratchpad", update_scratchpad)
+        graph_builder.add_edge("update_scratchpad", "agent")
+
+        for node_name, tool in tools.items():
+            graph_builder.add_node(
+                node_name,
+                RunnableLambda(tool) | (lambda observation: {"observation": observation}),
+            )
+            graph_builder.add_edge(node_name, "update_scratchpad")
+
+        graph_builder.add_conditional_edges("agent", select_tool)
+        _graph_instance = graph_builder.compile()
+    return _graph_instance
 
 async def create_subtasks(input_objective):
     logger.info(f"Creating subtasks for objective: {input_objective}")
@@ -856,35 +1065,88 @@ class WebBrowser:
         self.context = None
         self.page = None
         self.state_history = []
+        self._session_file = _SESSION_DIR / "default_state.json"
 
     async def initialize(self):
         logger.info("Initializing browser")
         if not self.page:
             try:
-                # Launch the browser
+                # Launch browser with anti-detection args
                 self.playwright = await async_playwright().start()
-                self.browser = await self.playwright.chromium.launch(headless=False, args=None)
-                self.context = await self.browser.new_context()
-                self.page = await self.browser.new_page()
-                await self.page.goto("https://www.google.com")
-                logger.info("Browser initialized and navigated to Google.")
+                self.browser = await self.playwright.chromium.launch(
+                    headless=False,
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--disable-infobars",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                    ]
+                )
+
+                # Randomize viewport and user-agent per session
+                viewport = random.choice(_VIEWPORT_SIZES)
+                user_agent = random.choice(_USER_AGENTS)
+                logger.info(f"Session fingerprint: viewport={viewport}, ua={user_agent[:50]}...")
+
+                context_args = {
+                    "viewport": viewport,
+                    "user_agent": user_agent,
+                    "locale": "en-US",
+                    "timezone_id": "America/New_York",
+                    "permissions": ["geolocation"],
+                }
+
+                # Restore cookies/state from previous session if available
+                if self._session_file.exists():
+                    try:
+                        context_args["storage_state"] = str(self._session_file)
+                        logger.info("Restoring browser session from previous state.")
+                    except Exception as e:
+                        logger.warning(f"Could not restore session state: {e}")
+
+                self.context = await self.browser.new_context(**context_args)
+
+                # Apply stealth script before any navigation
+                await self.context.add_init_script(_STEALTH_SCRIPT)
+                logger.info("Stealth script applied to browser context.")
+
+                self.page = await self.context.new_page()
+                await self.page.goto("https://duckduckgo.com")
+                logger.info("Browser initialized and navigated to DuckDuckGo.")
             except Exception as e:
                 logger.error(f"Error in initialize_browser: {str(e)}")
                 await self.cleanup()
                 raise
 
     async def cleanup(self):
+        # Guard against double-cleanup
+        if not self.page and not self.context and not self.browser:
+            return
+
         try:
-            if hasattr(self, 'page') and self.page:
+            # Persist session cookies/state for future sessions
+            if self.context:
+                try:
+                    await self.context.storage_state(path=str(self._session_file))
+                    logger.info("Browser session state saved for reuse.")
+                except Exception as e:
+                    logger.debug(f"Could not save session state: {e}")
+
+            if self.page and not self.page.is_closed():
                 await self.page.close()
-            if hasattr(self, 'context') and self.context:
+            if self.context:
                 await self.context.close()
-            if hasattr(self, 'browser') and self.browser:
+            if self.browser:
                 await self.browser.close()
-            if hasattr(self, 'playwright') and self.playwright:
+            if self.playwright:
                 await self.playwright.stop()
         except Exception as cleanup_error:
-            logger.warning(f"Error during browser cleanup: {cleanup_error}")
+            logger.debug(f"Cleanup note: {cleanup_error}")
+        finally:
+            self.page = None
+            self.context = None
+            self.browser = None
+            self.playwright = None
 
     async def __aenter__(self):
         await self.initialize()
@@ -894,10 +1156,10 @@ class WebBrowser:
         await self.cleanup()
         return False
 
-    async def call_agent(self, initial_state: dict, max_steps: int = 50):
+    async def call_agent(self, initial_state: dict, max_steps: int = 100):
         logger.info(f"Calling agent with initial_state: {initial_state}")
         try:
-            event_stream = graph.astream(
+            event_stream = _get_graph().astream(
                 {
                     "page": self.page,
                     # "task_objective": initial_state["task_objective"],
@@ -924,42 +1186,25 @@ class WebBrowser:
                 action = pred.get("action")
                 action_input = pred.get("args")
 
-                logger.debug(f"State: {state}")
                 logger.debug(f"Pred: {pred}")
                 logger.debug(f"Action: {action}")
                 logger.debug(f"Action Input: {action_input}")
 
+                # Check for task completion FIRST (before relevance checks that may error on partial state)
+                if action == "ANSWER":
+                    final_answer = action_input[0] if action_input else "No answer available"
+                    logger.info(f"Final answer received: {final_answer}")
+                    break
+
                 try:
-                    # if len(state["observation"] or []) > 0 and not is_task_relevant(state):
-                    #     logger.warning("Task deviation detected. Refocusing.")
-                    #     if state["refocus_attempts"] < 3:  # Limit refocus attempts
-                    #         state = await refocus(state)
-                    #         continue
-                    #     else:
-                    #         logger.warning("Max refocus attempts reached. Continuing with current path.")
                     state = await check_task_relevance(state)
                 except Exception as e:
                     logger.error(f"Error in task relevance check: {str(e)}")
                     continue
+
                 # Update action history
-                state["action_history"].append(pred)
-                
-                logger.debug(f"State: type: {type(state)}")
-                # Check for subtask completion
-                try:
-                    if action == "ANSWER":
-                        state["subtasks"][state["current_subtask"]]["status"] = "completed"
-                        state["current_subtask"] += 1
-                        state["input"] = state["subtasks"][state["current_subtask"]]["description"]
-                        if state["current_subtask"] >= len(state["subtasks"]):
-                            final_answer = action_input[0]
-                            break
-                        else:
-                            logger.info(f"Moving to next subtask: {state['subtasks'][state['current_subtask']]['description']}")
-                            continue  
-                except Exception as e:
-                    logger.error(f"Error in subtask completion: {str(e)}")
-                    continue
+                if "action_history" in state:
+                    state["action_history"].append(pred)
 
                 logger.debug(f"State: {state}")
 
@@ -984,13 +1229,15 @@ class WebBrowser:
                 logger.debug(f"State current_subtask: {state['current_subtask']}")
 
                 self.state_history.append(state)
-                display.clear_output(wait=False)
                 steps.append(f"{len(steps) + 1}. {action}: {action_input}")
-                print("\n".join(steps))
-                display.display(display.Image(base64.b64decode(event["agent"]["img"])))
-                if "ANSWER" in action:
-                    final_answer = action_input[0]
-                    break
+                logger.info(f"Step: {steps[-1]}")
+                try:
+                    display.clear_output(wait=False)
+                    print("\n".join(steps))
+                    display.display(display.Image(base64.b64decode(event["agent"]["img"])))
+                except Exception:
+                    # IPython display not available (running outside notebook)
+                    pass
             return final_answer
         except Exception as e:
             logger.error(f"Error in call_agent: {str(e)}")
@@ -998,69 +1245,92 @@ class WebBrowser:
 
     async def execute(self, **kwargs):
         logger.info(f"Executing with question: {kwargs}")
-        try:
-            await self.initialize()
-            if not self.page or self.page.is_closed():
-                raise RuntimeError("Page is not initialized or has been closed")
-            input_objective = kwargs['description']+ "\n\n parameters: "+json.dumps(kwargs['parameters'])
-            subtasks = await create_subtasks(input_objective)
-            initial_state = {
-                "page": self.page,
-                # "task_objective": subtasks[0]["description"],
-                "input": input_objective,
-                "scratchpad": [],
-                "observation": "",
-                "subtasks": subtasks,
-                "current_subtask": 0,
-                "action_history": [],
-                "start_time": time.time(),
-                "refocus_attempts": 0,
-            }
+        task_start = time.time()
+        source_used = ""
+        step_count = 0
+        strategy = "unknown"
 
-            max_retries = 3
-            retry_count = 0
-            
-            while retry_count < max_retries:
-                try:
-                    response = await self.call_agent(initial_state)
-                    logger.info(f"Response: {response}")
-                    logger.info(f"Page: {self.page}")
-                    logger.info(f"Self: {self}")
-                    return response
-                except PlaywrightTimeoutError as e:
-                    logger.error(f"Timeout error occurred: {str(e)}")
-                    retry_count += 1
-                    if retry_count < max_retries:
-                        logger.info(f"Retrying... Attempt {retry_count} of {max_retries}")
-                        await asyncio.sleep(2 ** retry_count)  # Exponential backoff
-                    else:
-                        logger.error("Max retries exceeded. Attempting recovery.")
-                        recovery_successful = await self.attempt_recovery(initial_state)
-                        if recovery_successful:
-                            retry_count = 0
+        try:
+            input_objective = kwargs['description'] + "\n\n parameters: " + json.dumps(kwargs['parameters'])
+
+            # --- API-first strategy: try to answer without opening a browser ---
+            strategy = await classify_task_strategy(input_objective)
+            logger.info(f"Task strategy: {strategy} for objective: {input_objective[:100]}...")
+
+            if strategy == 'api_search':
+                search_query = kwargs.get('parameters', {}).get('query', kwargs['description'])
+                route_result = await source_router.route(search_query, strategy)
+                if route_result["results"]:
+                    source_used = route_result["source"]
+                    logger.info(f"Task answered via {source_used} (fallback={route_result['fallback_used']}) — no browser needed.")
+                    result = "\n".join(route_result["results"])
+                    browsing_metrics.record_task(strategy, source_used, True, 0, time.time() - task_start)
+                    return result
+
+                logger.info("API search returned no results, falling back to browser.")
+
+            # --- Browser-based execution (direct_nav, browser_search, or API fallback) ---
+            source_used = "browser"
+            max_steps = _RECURSION_LIMITS.get(strategy, 100)
+            logger.info(f"Using recursion limit: {max_steps} for strategy: {strategy}")
+
+            async with _BROWSER_SEMAPHORE:
+                logger.info("Acquired browser semaphore")
+                await self.initialize()
+                if not self.page or self.page.is_closed():
+                    raise RuntimeError("Page is not initialized or has been closed")
+
+                subtasks = await create_subtasks(input_objective)
+                initial_state = {
+                    "page": self.page,
+                    "input": input_objective,
+                    "scratchpad": [],
+                    "observation": "",
+                    "subtasks": subtasks,
+                    "current_subtask": 0,
+                    "action_history": [],
+                    "start_time": time.time(),
+                    "refocus_attempts": 0,
+                }
+
+                max_retries = 3
+                retry_count = 0
+
+                while retry_count < max_retries:
+                    try:
+                        response = await self.call_agent(initial_state, max_steps=max_steps)
+                        step_count = len(initial_state.get("action_history", []))
+                        logger.info(f"Response: {response}")
+                        browsing_metrics.record_task(strategy, source_used, True, step_count, time.time() - task_start)
+                        return response
+                    except PlaywrightTimeoutError as e:
+                        logger.error(f"Timeout error occurred: {str(e)}")
+                        retry_count += 1
+                        if retry_count < max_retries:
+                            logger.info(f"Retrying... Attempt {retry_count} of {max_retries}")
+                            await asyncio.sleep(2 ** retry_count)
                         else:
-                            logger.error("Recovery failed. Aborting execution.")
-                            raise RuntimeError("Failed to recover from errors")
-                except Exception as e:
-                    logger.error(f"Unexpected error occurred: {str(e)}")
-                    raise RuntimeError(f"Unexpected error: {str(e)}")
-        
-            return self.state
+                            logger.error("Max retries exceeded. Attempting recovery.")
+                            recovery_successful = await self.attempt_recovery(initial_state)
+                            if recovery_successful:
+                                retry_count = 0
+                            else:
+                                logger.error("Recovery failed. Aborting execution.")
+                                raise RuntimeError("Failed to recover from errors")
+                    except Exception as e:
+                        logger.error(f"Unexpected error occurred: {str(e)}")
+                        raise RuntimeError(f"Unexpected error: {str(e)}")
+
+                return self.state
         except Exception as e:
+            browsing_metrics.record_task(strategy, source_used, False, step_count, time.time() - task_start, str(e))
             logger.error(f"Error in execute: {str(e)}")
             raise RuntimeError(f"Error in execute: {str(e)}")
         finally:
-            try:
-                if hasattr(self, 'page') and self.page:
-                    await self.page.close()
-                if hasattr(self, 'context') and self.context:
-                    await self.context.close()
-                if hasattr(self, 'browser') and self.browser:
-                    await self.browser.close()
-                if hasattr(self, 'playwright') and self.playwright:
-                    await self.playwright.stop()
-            except Exception as cleanup_error:
-                logger.warning(f"Error during browser cleanup: {cleanup_error}")
+            await self.cleanup()
+            browsing_metrics.log_summary()
+            browsing_metrics.save()
+            logger.info(f"Source health: {source_router.get_health()}")
 
 # Usage example
 async def main():

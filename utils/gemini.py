@@ -10,7 +10,7 @@ genai.configure(api_key=API_KEY)
 
 async def gemini_api_wrapper(prompt: str) -> str:
     try:    
-        model = genai.GenerativeModel(model_name="gemini-1.5-pro-latest")
+        model = genai.GenerativeModel(model_name="gemini-2.5-flash")
         response = model.generate_content(prompt)
         logger.info(f"Gemini API response: {response.text}")
         return response.text
@@ -20,7 +20,7 @@ async def gemini_api_wrapper(prompt: str) -> str:
 
 async def gemini_api_wrapper_json(prompt: str) -> str:
     try:    
-        model = genai.GenerativeModel(model_name="gemini-1.5-pro-latest")
+        model = genai.GenerativeModel(model_name="gemini-2.5-flash")
         response = model.generate_content(f"""{prompt}
         return only the json object, no additional data is needed, just the json object. no root object is needed. Expecting property name enclosed in double quotes
         """)

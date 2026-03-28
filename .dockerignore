@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+.env
+.pytest_cache
+__pycache__
+*.pyc
+logs/
+browser_sessions/
+docs/
+evals/
+*.md
+!requirements.txt

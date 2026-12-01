@@ -15,7 +15,7 @@
 ```bash
 # Clone the repo
 git clone <repo-url>
-cd visgen-ai-brain
+cd visgen-brain
 
 # Create virtual environment
 python -m venv venv

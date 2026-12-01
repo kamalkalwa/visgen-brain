@@ -107,8 +107,8 @@ flowchart LR
 
 ```bash
 # Clone and configure
-git clone https://github.com/kamalkalwa/visgen-ai-brain.git
-cd visgen-ai-brain
+git clone https://github.com/kamalkalwa/visgen-brain.git
+cd visgen-brain
 cp .env.example .env
 # Edit .env with your API keys (at minimum GOOGLE_API_KEY and JWT_SECRET_KEY)
 
@@ -178,7 +178,7 @@ curl http://localhost:8000/health
 ## Project Structure
 
 ```
-visgen-ai-brain/
+visgen-brain/
 ├── main.py                        # Entry point
 ├── api_gateway.py                 # FastAPI REST API + JWT auth
 ├── docker-compose.yml             # Full-stack deployment

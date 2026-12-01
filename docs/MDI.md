@@ -232,7 +232,7 @@ Phases are ordered by dependency and impact. **Do not skip phases** — each bui
 
 **Target directory structure:**
 ```
-visgen-ai-brain/
+visgen-brain/
 ├── src/
 │   ├── __init__.py
 │   ├── main.py

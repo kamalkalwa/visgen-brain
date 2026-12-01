@@ -208,6 +208,8 @@ visgen-brain/
 │   └── ...                        # Email, database, social media
 │
 ├── work_environment/              # Agent simulation environment
+├── python/                        # Helpers and tools adapted from Agent Zero (MIT)
+├── docker/                        # Sandbox image, adapted from Agent Zero (MIT)
 ├── modules/                       # High-level cognitive modules
 ├── evals/                         # Benchmarking & evaluation
 ├── docs/                          # Extended documentation
@@ -247,4 +249,4 @@ visgen-brain/
 
 ## License
 
-Proprietary — All rights reserved.
+Proprietary, all rights reserved, except third-party code. `python/` and `docker/` are adapted from [Agent Zero](https://github.com/agent0ai/agent-zero) and stay under its MIT License; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
